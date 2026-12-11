@@ -39,7 +39,7 @@ from gateway.resilience.overload import LoopLagMonitor
 from gateway.resilience.router import Attempt, Candidate, Router
 from gateway.schemas import ChatRequest, ChatResponse, Usage
 
-VERSION = "0.5.0"
+VERSION = "1.0.0"
 
 # Keep references to background tasks so they are not garbage-collected.
 _background: set[asyncio.Task] = set()

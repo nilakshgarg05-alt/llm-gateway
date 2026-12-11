@@ -10,30 +10,31 @@ Diagrams use Mermaid: they render on GitHub and in VS Code's Markdown preview
 
 ```mermaid
 flowchart LR
-    C[Client apps / teams] -->|API key| G
+    C[Client apps / teams] -->|Bearer API key| G
 
-    subgraph G[LLM Gateway - FastAPI]
-        A[Auth] --> RL[Rate limiter]
-        RL --> B[Budget check]
-        B --> E[Request enrichment]
-        E --> R[Router]
-        R --> CB[Circuit breakers + retries]
+    subgraph G[LLM Gateway - FastAPI, one asyncio process]
+        LS[Load shedder] --> A[Auth]
+        A --> E[Enrichment + tier lookup]
+        E --> RL[Rate limits + priority]
+        RL --> B[Budget reserve]
+        B --> R[Router: retries, fallback chain]
+        R --> CB[Circuit breakers + health]
         CB --> P[Provider adapters]
     end
 
-    RL <--> RD[(Redis)]
+    RL <--> RD[(Redis: buckets, spend, overrides, audit)]
     B <--> RD
-    CB <--> RD
 
     P --> O1[OpenAI]
     P --> O2[Anthropic]
     P --> O3[Ollama - local]
     P --> O4[Mock providers]
 
-    G -->|metrics| PR[Prometheus] --> GF[Grafana]
-    G -->|traces| OT[OTel Collector]
-    PR -->|alerts| SL[Slack]
-    CFG[gateway.yaml - hot reload] -.-> G
+    G -->|/metrics| PR[Prometheus] --> GF[Grafana]
+    PR -->|alerts| AM[Alertmanager] --> SL[Slack]
+    G -->|OTLP traces| J[Jaeger]
+    ADM[Admin API] -.->|live limit changes| RD
+    CFG[config/gateway.yaml] -.->|at start-up| G
 ```
 
 ---
@@ -166,15 +167,15 @@ retry: { max_attempts: 3, base_delay_ms: 200, max_delay_ms: 2000 }
 
 Each phase = one Git branch → tests pass → merge to `main`.
 
-| Phase | Week | Branch | Build | Done when |
-|---|---|---|---|---|
-| **0. Setup** | 0 | `main` | Install Docker, repo, skeleton folders, docker-compose with Redis | `docker compose up` runs Redis; `/health` returns 200 |
-| **1. Proxy** | 1–2 | `phase-1-proxy` | Unified schema, 4 provider adapters, team auth, streaming, enrichment | Same request works against Ollama and mock; streaming works in curl |
-| **2. Limits** | 3 | `phase-2-limits` | Lua token bucket, budgets with cost tracking, priorities, admin API | 100 parallel requests → exact limit enforced; 429 has `Retry-After`; budget blocks at cap |
-| **3. Resilience** | 4 | `phase-3-resilience` | Retry + backoff, circuit breaker, health checks, fallback router | Kill the mock provider → traffic moves to fallback; circuit opens, then recovers |
-| **4. Observability** | 5 | `phase-4-observability` | OTel spans, Prometheus metrics, 3 Grafana dashboards, Slack alerts | Every request visible in Grafana; alert fires on simulated outage |
-| **5. Testing** | 6 | `phase-5-testing` | Integration tests, k6 load test (5,000 requests), full docker-compose | Tests green; overhead measured (target <10 ms) |
-| **6. Polish** | 7 | `phase-6-polish` | README, architecture diagram, demo video, resume bullets | Fresh clone + `docker compose up` works for a stranger |
+| Phase | Week | Branch | Build | Done when | Status |
+|---|---|---|---|---|---|
+| **0. Setup** | 0 | `main` | Install Docker, repo, skeleton folders, docker-compose with Redis | `docker compose up` runs Redis; `/health` returns 200 | ✅ |
+| **1. Proxy** | 1–2 | `phase-1-proxy` | Unified schema, 4 provider adapters, team auth, streaming, enrichment | Same request works against Ollama and mock; streaming works in curl | ✅ |
+| **2. Limits** | 3 | `phase-2-limits` | Lua token bucket, budgets with cost tracking, priorities, admin API | 100 parallel requests → exact limit enforced; 429 has `Retry-After`; budget blocks at cap | ✅ |
+| **3. Resilience** | 4 | `phase-3-resilience` | Retry + backoff, circuit breaker, health checks, fallback router | Kill the mock provider → traffic moves to fallback; circuit opens, then recovers | ✅ |
+| **4. Observability** | 5 | `phase-4-observability` | OTel spans, Prometheus metrics, 3 Grafana dashboards, Slack alerts | Every request visible in Grafana; alert fires on simulated outage | ✅ |
+| **5. Testing** | 6 | `phase-5-testing` | Integration tests, k6 load test (5,000 requests), full docker-compose | Tests green; overhead measured (target <10 ms) | ✅ |
+| **6. Polish** | 7 | `phase-6-polish` | README, architecture diagram, demo video, resume bullets | Fresh clone + `docker compose up` works for a stranger | ✅ (record the video with docs/DEMO.md) |
 
 ---
 

@@ -58,8 +58,6 @@ class Reservation:
     team_id: str
     key: str
     period: Period
-    provider: str
-    model: str
     reserved_micro: int
     spent_after_micro: int   # spend including this reservation
     warn_at: float
@@ -80,14 +78,17 @@ class BudgetManager:
     def spend_key(team_id: str, period: Period) -> str:
         return f"gw:spend:{team_id}:{period.id}"
 
-    async def reserve(self, team_id: str, budget_cfg: dict | None, provider: str, model: str,
+    async def reserve(self, team_id: str, budget_cfg: dict | None, candidates: list[tuple[str, str]],
                       est_input_tokens: int, max_output_tokens: int) -> Reservation | None:
+        """`candidates` are the (provider, model) pairs that may serve the request (fallback chain).
+        The most expensive one is reserved; settle() charges the one that actually served it."""
         period = budget_period(budget_cfg or {}, self.now())
         if period is None:
             return None  # team has no budget
 
         key = self.spend_key(team_id, period)
-        worst_case = self.pricing.cost_micro(provider, model, est_input_tokens, max_output_tokens)
+        worst_case = max(self.pricing.cost_micro(p, m, est_input_tokens, max_output_tokens)
+                         for p, m in candidates)
         limit = int(period.limit_usd * MICRO)
         allowed, spent = await self._reserve(keys=[key], args=[limit, worst_case, period.ttl_s])
         spent = int(spent)
@@ -102,12 +103,13 @@ class BudgetManager:
                 f"${worst_case / MICRO:.4f}). Resets next {'day' if period.name == 'daily' else 'month'} (UTC).",
                 spent_usd=round(spent / MICRO, 6), limit_usd=period.limit_usd, period=period.id,
             )
-        return Reservation(team_id, key, period, provider, model, worst_case, spent,
+        return Reservation(team_id, key, period, worst_case, spent,
                            float((budget_cfg or {}).get("warn_at", 0.8)))
 
-    async def settle(self, res: Reservation, input_tokens: int, output_tokens: int) -> int:
+    async def settle(self, res: Reservation, provider: str, model: str,
+                     input_tokens: int, output_tokens: int) -> int:
         """Replace the reservation with the real cost. Returns the real cost in micro-dollars."""
-        actual = self.pricing.cost_micro(res.provider, res.model, input_tokens, output_tokens)
+        actual = self.pricing.cost_micro(provider, model, input_tokens, output_tokens)
         spent = int(await self.redis.incrby(res.key, actual - res.reserved_micro))
         await self._maybe_warn(res, spent)
         return actual

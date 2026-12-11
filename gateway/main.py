@@ -3,6 +3,7 @@
 Run locally:  uvicorn gateway.main:app --reload
 """
 import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -27,12 +28,12 @@ from gateway.limits.rate_limiter import RateLimiter
 from gateway.observability.logging import log_request
 from gateway.providers.base import Provider, ProviderError
 from gateway.providers.registry import build_providers
-from gateway.resilience.router import resolve
+from gateway.resilience.router import Attempt, Candidate, Router
 from gateway.schemas import ChatRequest, ChatResponse, Usage
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
-# Keep references to background settle tasks so they are not garbage-collected.
+# Keep references to background tasks so they are not garbage-collected.
 _background: set[asyncio.Task] = set()
 
 
@@ -60,7 +61,7 @@ async def _run_to_completion(coro):
 def create_app(redis_client=None, gateway_config: dict | None = None,
                providers: dict[str, Provider] | None = None, settings: Settings | None = None,
                pricing: dict | None = None, clock_ms: Callable[[], int] | None = None,
-               now: Callable[[], datetime] | None = None) -> FastAPI:
+               now: Callable[[], datetime] | None = None, router_opts: dict | None = None) -> FastAPI:
     """Build the app. Tests inject a fake Redis, config, providers, settings and clocks."""
     settings = settings or get_settings()
     config = gateway_config or load_gateway_config(settings.gateway_config_path)
@@ -70,6 +71,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
         app.state.limiter = RateLimiter(app.state.redis, clock_ms=clock_ms)
         app.state.budgets = BudgetManager(app.state.redis, Pricing(pricing_cfg), now=now)
         app.state.enforcer = Enforcer(app.state.limiter, app.state.budgets, config.get("global_limits"))
+        app.state.router.redis = app.state.redis
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -77,7 +79,11 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
         if owns_redis:
             app.state.redis = redis.from_url(settings.redis_url, decode_responses=True)
             init_services(app)
+        probes = asyncio.create_task(app.state.router.probe_loop())
         yield
+        probes.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await probes
         for p in app.state.providers.values():
             await p.aclose()
         if owns_redis:
@@ -91,6 +97,9 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
     app.state.gateway_config = config
     app.state.team_index = build_team_index(config["teams"])
     app.state.providers = providers if providers is not None else build_providers(settings, config.get("providers"))
+    app.state.router = Router(config["fallback_chains"], app.state.providers,
+                              circuit_cfg=config.get("circuit_breaker"), retry_cfg=config.get("retry"),
+                              health_cfg=config.get("health"), **(router_opts or {}))
     app.state.started_at = time.time()
     if redis_client is not None:
         init_services(app)
@@ -110,7 +119,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
             "version": VERSION,
             "redis": redis_status,
             "teams_loaded": len(app.state.gateway_config["teams"]),
-            "providers": sorted(app.state.providers),
+            "providers": {t: s["status"] for t, s in app.state.router.status().items()},
             "uptime_s": round(time.time() - app.state.started_at, 1),
         }
         return JSONResponse(body, status_code=200 if healthy else 503)
@@ -127,58 +136,77 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                                f"Team '{team.id}' may not use '{req.model}'", allowed=team.allowed_models)
 
         upstream_req = enrich(req, team.config)
-        provider, model = resolve(req.model, app.state.gateway_config["fallback_chains"], app.state.providers)
+        router: Router = app.state.router
+        cands = router.candidates(req.model)
 
-        # Phase 2: rate limits, priority and budget (raises 400 / 429 / 402)
+        # Rate limits, priority and budget (raises 400 / 429 / 402)
         limits = await policy.effective_limits(app.state.redis, team.id, team.config)
-        ticket: Ticket = await app.state.enforcer.admit(team.id, limits, upstream_req, provider.name, model)
+        ticket: Ticket = await app.state.enforcer.admit(
+            team.id, limits, upstream_req, [(c.provider.name, c.model) for c in cands])
 
         request_id = "gw-" + uuid.uuid4().hex[:16]
-        headers = {"X-Request-ID": request_id, "X-Gateway-Provider": provider.name,
-                   "X-Gateway-Model": model, **ticket.headers}
         log_base = {"request_id": request_id, "team": team.id, "priority": limits.priority,
-                    "model_requested": req.model, "provider": provider.name, "model_served": model,
-                    "stream": req.stream}
+                    "model_requested": req.model, "stream": req.stream}
         start = time.perf_counter()
 
         def elapsed_ms() -> float:
             return round((time.perf_counter() - start) * 1000, 1)
 
-        async def fail(e: ProviderError):
+        def served(cand: Candidate, attempts: list[Attempt]) -> tuple[dict, dict]:
+            fallback = cand.target != cands[0].target
+            headers = {"X-Request-ID": request_id, "X-Gateway-Provider": cand.provider.name,
+                       "X-Gateway-Model": cand.model, "X-Gateway-Attempts": str(len(attempts)),
+                       "X-Gateway-Fallback": str(fallback).lower(), **ticket.headers}
+            log = {**log_base, "provider": cand.provider.name, "model_served": cand.model,
+                   "attempts": len(attempts), "fallback": fallback}
+            return headers, log
+
+        async def failed(error: Exception):
             await _run_to_completion(app.state.enforcer.settle(ticket, None))
-            log_request(**log_base, status="error", error=str(e), latency_ms=elapsed_ms())
-            return _provider_error(e)
+            log_request(**log_base, status="error", error=str(error), latency_ms=elapsed_ms())
 
         # ---- non-streaming
         if not req.stream:
             try:
-                result = await provider.complete(upstream_req, model)
-            except ProviderError as e:
-                raise await fail(e) from e
+                result, cand, attempts = await router.complete(cands, upstream_req)
+            except ProviderError as e:      # non-retryable: no fallback
+                await failed(e)
+                raise _provider_error(e) from e
+            except GatewayError as e:       # every provider failed
+                await failed(e)
+                raise
             except asyncio.CancelledError:
                 _spawn(app.state.enforcer.settle(ticket, None))  # client left: release, then stop
                 raise
 
-            cost = await _run_to_completion(app.state.enforcer.settle(ticket, result.usage))
+            headers, log = served(cand, attempts)
+            cost = await _run_to_completion(
+                app.state.enforcer.settle(ticket, result.usage, cand.provider.name, cand.model))
             extra = {"response": result.content} if settings.log_content else {}
-            log_request(**log_base, status="ok", latency_ms=elapsed_ms(),
+            log_request(**log, status="ok", latency_ms=elapsed_ms(),
                         input_tokens=result.usage.input_tokens, output_tokens=result.usage.output_tokens,
                         cost_usd=cost, response_chars=len(result.content), **extra)
-            body = ChatResponse(id=request_id, model_requested=req.model, model_served=model,
-                                provider=provider.name, content=result.content,
+            body = ChatResponse(id=request_id, model_requested=req.model, model_served=cand.model,
+                                provider=cand.provider.name, content=result.content,
                                 finish_reason=result.finish_reason, usage=result.usage)
             return JSONResponse(body.model_dump(), headers=headers)
 
         # ---- streaming
-        # Pull the first chunk before answering, so an upstream failure still
-        # becomes a proper HTTP error (and, in Phase 3, can fall back).
-        chunks = provider.stream(upstream_req, model)
+        # Fallback is only possible until the first chunk arrives; open_stream handles that.
         try:
-            first = await anext(chunks)
+            stream = await router.open_stream(cands, upstream_req)
         except ProviderError as e:
-            raise await fail(e) from e
-        except StopAsyncIteration:
-            first = None
+            await failed(e)
+            raise _provider_error(e) from e
+        except GatewayError as e:
+            await failed(e)
+            raise
+        except asyncio.CancelledError:
+            _spawn(app.state.enforcer.settle(ticket, None))
+            raise
+
+        cand = stream.candidate
+        headers, log = served(cand, stream.attempts)
         ttft_ms = elapsed_ms()
 
         async def finalize(status: str, error: str | None, usage: Usage | None, text: str):
@@ -187,9 +215,9 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                 # bill an estimate of what was actually produced.
                 usage = Usage(input_tokens=estimate_input_tokens(upstream_req.messages),
                               output_tokens=len(text) // 4)
-            cost = await app.state.enforcer.settle(ticket, usage)
+            cost = await app.state.enforcer.settle(ticket, usage, cand.provider.name, cand.model)
             extra = {"response": text} if settings.log_content else {}
-            log_request(**log_base, status=status, error=error, latency_ms=elapsed_ms(), ttft_ms=ttft_ms,
+            log_request(**log, status=status, error=error, latency_ms=elapsed_ms(), ttft_ms=ttft_ms,
                         input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
                         cost_usd=cost, response_chars=len(text), **extra)
 
@@ -210,19 +238,20 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                 return None
 
             try:
-                if first is not None:
-                    if (event := handle(first)):
+                if stream.first is not None:
+                    if (event := handle(stream.first)):
                         yield event
-                    async for chunk in chunks:
+                    async for chunk in stream.rest:
                         if (event := handle(chunk)):
                             yield event
                 status = "ok"
-                yield _sse({"type": "done", "id": request_id, "provider": provider.name,
-                            "model_served": model, "finish_reason": finish_reason,
+                yield _sse({"type": "done", "id": request_id, "provider": cand.provider.name,
+                            "model_served": cand.model, "finish_reason": finish_reason,
                             "usage": (final_usage or Usage()).model_dump()})
             except ProviderError as e:
                 # Mid-stream failure: headers are already sent, so report it in-band.
                 status, error = "error", str(e)
+                await router.report_stream_failure(cand, e)
                 yield _sse({"type": "error", "message": e.message, "provider": e.provider})
             finally:
                 await _run_to_completion(finalize(status, error, final_usage, "".join(parts)))

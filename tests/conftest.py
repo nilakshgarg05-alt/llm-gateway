@@ -1,4 +1,5 @@
 import json
+import random
 from datetime import datetime, timezone
 
 import fakeredis
@@ -36,7 +37,7 @@ def make_config(**overrides) -> dict:
         "teams": {
             "search-team": {
                 "api_key_hash": hash_key(SEARCH_KEY),
-                "allowed_models": ["tier-fast", "tier-smart", "tier-dead"],
+                "allowed_models": ["tier-fast", "tier-smart", "tier-dead", "tier-pair"],
                 "enrichment": {"system_prompt": "Be concise.", "blocked_terms": ["password"]},
                 "rate_limit": {"requests_per_min": 5, "tokens_per_min": 100_000},
                 "budget": {"monthly_usd": 10.0, "warn_at": 0.8},
@@ -53,6 +54,7 @@ def make_config(**overrides) -> dict:
             "tier-fast": ["mock/fast"],
             "tier-smart": ["openai/gpt-4o", "mock/smart"],  # openai not registered -> mock
             "tier-dead": ["openai/gpt-4o"],                 # nothing registered -> 503
+            "tier-pair": ["mock/primary", "mock/backup"],   # fallback demo
         },
     }
     cfg.update(overrides)
@@ -68,13 +70,45 @@ def clock():
     return FakeClock()
 
 
+class MonoClock:
+    """Monotonic seconds clock for circuit breakers and health windows."""
+
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+class SleepLog(list):
+    """Records backoff sleeps and moves the monotonic clock instead of waiting."""
+
+    def __init__(self, mono: MonoClock):
+        super().__init__()
+        self.mono = mono
+
+    async def fn(self, seconds: float) -> None:
+        self.append(seconds)
+        self.mono.t += seconds
+
+
+@pytest.fixture
+def mono():
+    return MonoClock()
+
+
+@pytest.fixture
+def sleeps(mono):
+    return SleepLog(mono)
+
+
 @pytest.fixture
 def mock_provider():
     return MockProvider(latency_ms=0)
 
 
 @pytest.fixture
-def app_factory(clock, mock_provider):
+def app_factory(clock, mono, sleeps, mock_provider):
     def factory(config=None, admin_key=ADMIN_KEY):
         return create_app(
             redis_client=new_redis(),
@@ -84,6 +118,7 @@ def app_factory(clock, mock_provider):
             pricing=PRICING,
             clock_ms=clock,
             now=lambda: datetime(2026, 12, 11, tzinfo=timezone.utc),
+            router_opts={"clock": mono, "sleep": sleeps.fn, "rng": random.Random(0)},
         )
     return factory
 

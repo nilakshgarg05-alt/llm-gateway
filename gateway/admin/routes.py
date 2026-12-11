@@ -92,6 +92,63 @@ async def reset_limits(team_id: str, request: Request, actor: str = Depends(requ
     return {"team": team_id, "effective_limits": limits.to_dict()}
 
 
+# ------------------------------------------------------------------ providers (Phase 3)
+
+@router.get("/providers")
+async def providers_status(request: Request, _: str = Depends(require_admin)):
+    """Health, circuit state, error rate and latency percentiles for every provider/model target."""
+    return request.app.state.router.status()
+
+
+@router.get("/providers/history")
+async def providers_history(request: Request, limit: int = Query(50, ge=1, le=500),
+                            _: str = Depends(require_admin)):
+    """Circuit and health state changes, newest first: for post-incident analysis."""
+    return {"entries": await request.app.state.router.history(limit)}
+
+
+@router.post("/providers/{target:path}/reset")
+async def reset_circuit(target: str, request: Request, actor: str = Depends(require_admin)):
+    r = request.app.state.router
+    if target not in r.all_targets():
+        raise GatewayError(404, "not_found", f"Unknown target '{target}'")
+    before = r.breaker(target).snapshot()
+    await r.reset(target, actor)
+    await policy.audit(request.app.state.redis, actor, "reset_circuit", target, before,
+                       r.breaker(target).snapshot(), kind="provider")
+    return {target: r.status()[target]}
+
+
+class MockSimulation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fail_rate: float | None = Field(None, ge=0, le=1)
+    model: str | None = Field(None, description="Apply fail_rate to this mock model only")
+    latency_ms: float | None = Field(None, ge=0, le=60_000)
+    stream_fail_after: int | None = Field(None, ge=-1, description="Break streams after N chunks; -1 = off")
+
+
+@router.put("/providers/mock/simulate")
+async def simulate_mock(body: MockSimulation, request: Request, actor: str = Depends(require_admin)):
+    """Make the mock provider slow or failing, to demonstrate retries, fallback and circuit breakers."""
+    mock = request.app.state.providers.get("mock")
+    if mock is None:
+        raise GatewayError(404, "not_found", "The mock provider is not configured")
+    before = mock.settings()
+    if body.fail_rate is not None:
+        if body.model:
+            mock.model_fail_rates[body.model] = body.fail_rate
+        else:
+            mock.fail_rate = body.fail_rate
+            mock.model_fail_rates.clear()
+    if body.latency_ms is not None:
+        mock.latency_ms = body.latency_ms
+    if body.stream_fail_after is not None:
+        mock.stream_fail_after = None if body.stream_fail_after < 0 else body.stream_fail_after
+    await policy.audit(request.app.state.redis, actor, "simulate", "mock", before, mock.settings(), kind="provider")
+    return mock.settings()
+
+
 @router.get("/audit")
 async def audit_log(request: Request, limit: int = Query(50, ge=1, le=1000), _: str = Depends(require_admin)):
     return {"entries": await policy.read_audit(request.app.state.redis, limit)}

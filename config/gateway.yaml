@@ -26,7 +26,7 @@ teams:
 fallback_chains:
   tier-smart: [openai/gpt-4o, anthropic/claude-opus-5-5, ollama/llama3.1:8b]
   tier-fast: [ollama/llama3.1:8b, mock/fast]
-  tier-mock: [mock/echo]
+  tier-mock: [mock/primary, mock/backup]   # two mock "models" to demo fallback
 
 # Gateway-wide capacity shared by all teams. Lower priorities must leave a share
 # of it free: when the gateway is busy, low-priority (batch) traffic is held back
@@ -39,5 +39,21 @@ providers:
   mock: { latency_ms: 50, fail_rate: 0.0 }
   ollama: { timeout_s: 120 }
 
+# Resilience (Phase 3). Circuits and health are tracked per provider/model target.
 circuit_breaker: { failure_threshold: 5, window_seconds: 30, cooldown_seconds: 60 }
-retry: { max_attempts: 3, base_delay_ms: 200, max_delay_ms: 2000 }
+
+# Attempts per target before falling back to the next one in the chain.
+# Exponential backoff with full jitter; deadline_s caps total time spent retrying.
+retry: { max_attempts: 3, base_delay_ms: 200, max_delay_ms: 2000, deadline_s: 120 }
+
+health:
+  window_seconds: 60          # rolling window for error rate and latency percentiles
+  degraded_error_rate: 0.2
+  degraded_p99_ms: 20000
+  history_max: 500            # state changes kept in Redis for post-incident analysis
+  # Active probes send a 1-token request to each target every probe_interval_s.
+  # Only providers listed here are probed: probing a paid API costs money, and
+  # probing Ollama keeps the model loaded in memory. Add them deliberately.
+  probe_interval_s: 30
+  probe_timeout_s: 10
+  probe_providers: [mock]

@@ -3,7 +3,7 @@ import pytest
 from gateway.enrichment import enrich
 from gateway.errors import GatewayError
 from gateway.providers.mock import MockProvider
-from gateway.resilience.router import parse_target, resolve
+from gateway.resilience.router import Router, parse_target
 from gateway.schemas import ChatRequest
 
 
@@ -29,7 +29,7 @@ def test_enrich_blocks_terms_case_insensitively():
 
 
 def test_parse_target_keeps_colons_in_model():
-    assert parse_target("ollama/llama3.2:1b") == ("ollama", "llama3.2:1b")
+    assert parse_target("ollama/llama3.1:8b") == ("ollama", "llama3.1:8b")
 
 
 def test_parse_target_rejects_bad_value():
@@ -37,13 +37,18 @@ def test_parse_target_rejects_bad_value():
         parse_target("no-slash")
 
 
-def test_resolve_picks_first_registered_provider():
-    providers = {"mock": MockProvider()}
-    p, model = resolve("t", {"t": ["openai/gpt-4o", "mock/m1", "mock/m2"]}, providers)
-    assert p.name == "mock" and model == "m1"
+def test_candidates_skip_unregistered_providers():
+    r = Router({"t": ["openai/gpt-4o", "mock/m1", "mock/m2"]}, {"mock": MockProvider()})
+    assert [c.target for c in r.candidates("t")] == ["mock/m1", "mock/m2"]
 
 
-def test_resolve_unknown_tier_is_400():
+def test_unknown_tier_is_400():
     with pytest.raises(GatewayError) as e:
-        resolve("nope", {}, {})
+        Router({}, {}).candidates("nope")
     assert e.value.status_code == 400
+
+
+def test_no_registered_provider_is_503():
+    with pytest.raises(GatewayError) as e:
+        Router({"t": ["openai/gpt-4o"]}, {}).candidates("t")
+    assert e.value.status_code == 503

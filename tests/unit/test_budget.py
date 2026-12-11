@@ -32,18 +32,18 @@ def test_periods():
 
 async def test_reserve_then_settle_to_actual_cost():
     m = manager()
-    res = await m.reserve("t", {"monthly_usd": 1}, "mock", "m", est_input_tokens=100, max_output_tokens=900)
+    res = await m.reserve("t", {"monthly_usd": 1}, [("mock", "m")], est_input_tokens=100, max_output_tokens=900)
     assert res.reserved_micro == 100_000                       # (100 + 900) tokens * 100 µ$
     assert (await m.status("t", {"monthly_usd": 1}))["spent_usd"] == 0.1
 
-    cost = await m.settle(res, input_tokens=100, output_tokens=50)
+    cost = await m.settle(res, "mock", "m", input_tokens=100, output_tokens=50)
     assert cost == 15_000
     assert (await m.status("t", {"monthly_usd": 1}))["spent_usd"] == 0.015
 
 
 async def test_release_on_failure():
     m = manager()
-    res = await m.reserve("t", {"monthly_usd": 1}, "mock", "m", 100, 900)
+    res = await m.reserve("t", {"monthly_usd": 1}, [("mock", "m")], 100, 900)
     await m.release(res)
     assert (await m.status("t", {"monthly_usd": 1}))["spent_usd"] == 0
 
@@ -51,14 +51,14 @@ async def test_release_on_failure():
 async def test_blocks_when_budget_used_up():
     m = manager()
     budget = {"monthly_usd": 0.05}                               # 50,000 µ$
-    res = await m.reserve("t", budget, "mock", "m", 100, 300)    # 40,000 reserved
+    res = await m.reserve("t", budget, [("mock", "m")], 100, 300)    # 40,000 reserved
     with pytest.raises(GatewayError) as e:
-        await m.reserve("t", budget, "mock", "m", 100, 300)      # would reach 80,000
+        await m.reserve("t", budget, [("mock", "m")], 100, 300)      # would reach 80,000
     assert e.value.status_code == 402 and e.value.type == "budget_exceeded"
 
-    await m.settle(res, 100, 400)                                # real cost 50,000 = the whole budget
+    await m.settle(res, "mock", "m", 100, 400)                                # real cost 50,000 = the whole budget
     with pytest.raises(GatewayError):
-        await m.reserve("t", budget, "mock", "free-request", 0, 0)
+        await m.reserve("t", budget, [("mock", "free-request")], 0, 0)
 
 
 async def test_no_overshoot_under_concurrency():
@@ -67,7 +67,7 @@ async def test_no_overshoot_under_concurrency():
 
     async def attempt():
         try:
-            await m.reserve("t", budget, "mock", "m", 100, 900)
+            await m.reserve("t", budget, [("mock", "m")], 100, 900)
             return True
         except GatewayError:
             return False
@@ -77,10 +77,10 @@ async def test_no_overshoot_under_concurrency():
     assert (await m.status("t", budget))["spent_usd"] == 1.0
 
 
-async def test_warns_once_when_crossing_threshold(caplog):
+async def test_warns_once_when_crossing_threshold():
     m = manager()
     budget = {"monthly_usd": 0.01, "warn_at": 0.5}               # 10,000 µ$, warn at 5,000
     for _ in range(3):
-        res = await m.reserve("t", budget, "mock", "m", 10, 20)
-        await m.settle(res, 10, 20)                              # 3,000 µ$ each
+        res = await m.reserve("t", budget, [("mock", "m")], 10, 20)
+        await m.settle(res, "mock", "m", 10, 20)                              # 3,000 µ$ each
     assert await m.redis.get("gw:budget_warned:t:2026-12") is not None

@@ -58,8 +58,10 @@ async def effective_limits(redis, team_id: str, team_cfg: dict) -> EffectiveLimi
     return merge(team_cfg, await get_overrides(redis, team_id))
 
 
-async def audit(redis, actor: str, action: str, team_id: str, before: dict, after: dict) -> dict:
-    entry = {"ts": time.time(), "actor": actor, "action": action, "team": team_id,
+async def audit(redis, actor: str, action: str, subject: str, before: dict, after: dict,
+                kind: str = "team") -> dict:
+    """Append to the audit log. `kind` names what was changed: "team" or "provider"."""
+    entry = {"ts": time.time(), "actor": actor, "action": action, kind: subject,
              "before": before, "after": after}
     await redis.lpush(AUDIT_KEY, json.dumps(entry))
     await redis.ltrim(AUDIT_KEY, 0, AUDIT_MAX - 1)

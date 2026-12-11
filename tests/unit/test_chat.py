@@ -66,7 +66,8 @@ async def test_provider_failure_returns_503(client, mock_provider):
     r = await client.post(CHAT, json=body(), headers=auth())
     assert r.status_code == 503
     err = r.json()["error"]
-    assert err["type"] == "provider_error" and err["provider"] == "mock" and err["retryable"] is True
+    assert err["type"] == "all_providers_failed"
+    assert [a["target"] for a in err["attempts"]] == ["mock/fast"] * 3   # retried 3 times
 
 
 # ---------------------------------------------------------------- streaming
@@ -93,4 +94,4 @@ async def test_streaming_failure_before_first_token_is_http_error(client, mock_p
     mock_provider.fail_rate = 1.0
     r = await client.post(CHAT, json=body(stream=True), headers=auth())
     assert r.status_code == 503
-    assert r.json()["error"]["type"] == "provider_error"
+    assert r.json()["error"]["type"] == "all_providers_failed"

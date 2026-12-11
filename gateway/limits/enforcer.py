@@ -54,7 +54,8 @@ class Enforcer:
         return out
 
     async def admit(self, team_id: str, limits: EffectiveLimits, req: ChatRequest,
-                    provider: str, model: str) -> Ticket:
+                    candidates: list[tuple[str, str]]) -> Ticket:
+        """`candidates`: the (provider, model) pairs the router may use for this request."""
         est_in = estimate_input_tokens(req.messages)
         est_tokens = est_in + req.max_tokens
 
@@ -77,7 +78,7 @@ class Enforcer:
 
         tpm_bucket = next((b for b in buckets if b.name == "team_tokens_per_min"), None)
         try:
-            reservation = await self.budgets.reserve(team_id, limits.budget, provider, model, est_in, req.max_tokens)
+            reservation = await self.budgets.reserve(team_id, limits.budget, candidates, est_in, req.max_tokens)
         except GatewayError:
             if tpm_bucket:
                 await self.limiter.adjust(tpm_bucket, est_tokens)  # give the tokens back
@@ -100,8 +101,10 @@ class Enforcer:
 
         return Ticket(team_id, est_tokens, tpm_bucket, reservation, headers)
 
-    async def settle(self, ticket: Ticket, usage: Usage | None) -> float:
-        """Reconcile after the call. Returns the real cost in USD (0 if the call failed)."""
+    async def settle(self, ticket: Ticket, usage: Usage | None,
+                     provider: str | None = None, model: str | None = None) -> float:
+        """Reconcile after the call: `usage` and the provider/model that served it,
+        or usage=None if every attempt failed. Returns the real cost in USD."""
         if ticket.settled:
             return 0.0
         ticket.settled = True
@@ -112,8 +115,9 @@ class Enforcer:
 
         if not ticket.reservation:
             return 0.0
-        if usage is None:
+        if usage is None or provider is None or model is None:
             await self.budgets.release(ticket.reservation)
             return 0.0
-        cost = await self.budgets.settle(ticket.reservation, usage.input_tokens, usage.output_tokens)
+        cost = await self.budgets.settle(ticket.reservation, provider, model,
+                                         usage.input_tokens, usage.output_tokens)
         return cost / MICRO

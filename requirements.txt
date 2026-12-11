@@ -7,6 +7,7 @@ pydantic-settings>=2.3
 python-dotenv>=1.0
 pyyaml>=6.0
 watchfiles>=0.22          # hot-reload of YAML config
+anthropic>=2.20           # Anthropic provider adapter (official SDK)
 
 # --- Rate limiting / budgets ---
 redis>=5.0                # includes asyncio client

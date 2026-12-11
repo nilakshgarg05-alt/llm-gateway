@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     gateway_config_path: str = "config/gateway.yaml"
     admin_api_key: str = "change-me"
+    log_content: bool = False  # include response text in logs (off by default for privacy)
 
     ollama_base_url: str = "http://localhost:11434"
     openai_api_key: str = ""
@@ -33,7 +34,7 @@ def load_gateway_config(path: str | Path) -> dict[str, Any]:
     if not path.exists():
         raise FileNotFoundError(f"Gateway config not found: {path}")
 
-    with path.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8-sig") as f:  # tolerate a BOM from Windows editors
         data = yaml.safe_load(f) or {}
 
     missing = [s for s in REQUIRED_SECTIONS if s not in data]

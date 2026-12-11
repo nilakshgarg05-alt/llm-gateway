@@ -1,23 +1,36 @@
-# Gateway policy config. Teams, limits, budgets and fallback chains.
-# Phase 0: loaded and validated only. Enforcement arrives in Phases 1-3.
+﻿# Gateway policy config: teams, limits, budgets, providers and fallback chains.
+# Phase 1 enforces: API keys, allowed models, enrichment, tier -> provider routing.
+# Rate limits and budgets are enforced from Phase 2; retries and circuit breakers from Phase 3.
+#
+# New team key:  python scripts/create_team_key.py <team-name>   (only the hash goes here)
 
 teams:
   search-team:
-    api_key_hash: "sha256:REPLACE_IN_PHASE_1"
-    allowed_models: [tier-fast, tier-smart]
+    api_key_hash: "sha256:8ea012371654147747890ac1a61028fc7c066c205ab9573b65458c9f267061eb"
+    allowed_models: [tier-fast, tier-smart, tier-mock]
     rate_limit: { requests_per_min: 60, tokens_per_min: 50000 }
     budget: { monthly_usd: 50, warn_at: 0.8 }
     priority: high
+    enrichment:
+      system_prompt: "You are a concise assistant for the search team."
+      blocked_terms: []
   batch-jobs:
-    api_key_hash: "sha256:REPLACE_IN_PHASE_1"
+    api_key_hash: "sha256:53aa91d9bc363c174f1b310cfe946bdca43de512aadf6562f33b529fe2e21cd0"
     allowed_models: [tier-fast]
     rate_limit: { requests_per_min: 20, tokens_per_min: 20000 }
     budget: { monthly_usd: 10, warn_at: 0.8 }
     priority: low
 
+# Providers without an API key in .env are skipped, so each chain falls
+# through to the first provider that is configured.
 fallback_chains:
-  tier-smart: [openai/gpt-4o, anthropic/claude-sonnet, ollama/llama3.2:1b]
-  tier-fast: [ollama/llama3.2:1b, mock/fast]
+  tier-smart: [openai/gpt-4o, anthropic/claude-opus-5-5, ollama/llama3.1:8b]
+  tier-fast: [ollama/llama3.1:8b, mock/fast]
+  tier-mock: [mock/echo]
+
+providers:
+  mock: { latency_ms: 50, fail_rate: 0.0 }
+  ollama: { timeout_s: 120 }
 
 circuit_breaker: { failure_threshold: 5, window_seconds: 30, cooldown_seconds: 60 }
 retry: { max_attempts: 3, base_delay_ms: 200, max_delay_ms: 2000 }

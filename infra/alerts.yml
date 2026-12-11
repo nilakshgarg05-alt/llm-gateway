@@ -1,0 +1,92 @@
+# Prometheus alert rules for the LLM gateway. Alertmanager sends them to Slack.
+# Each alert says what happened, who is affected, what the gateway is already
+# doing about it, and what a human should do.
+
+groups:
+  - name: llm-gateway
+    rules:
+      - alert: ProviderHighErrorRate
+        expr: |
+          (
+            sum by (provider, model) (rate(gateway_provider_attempts_total{outcome=~"retryable_error|non_retryable_error|stream_interrupted"}[5m]))
+            /
+            sum by (provider, model) (rate(gateway_provider_attempts_total{outcome!="skipped_circuit_open"}[5m]))
+          ) > 0.2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.provider }}/{{ $labels.model }}: {{ $value | humanizePercentage }} of calls are failing"
+          description: >-
+            Error rate above 20% for 2 minutes. Retryable failures are retried and then
+            fall back to the next target in each tier's chain, so most callers should still get answers.
+          action: >-
+            Check the provider's status page and GET /admin/providers. The circuit breaker
+            opens automatically if failures continue.
+
+      - alert: CircuitBreakerOpen
+        expr: max by (provider, model) (gateway_circuit_state) == 2
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Circuit OPEN for {{ $labels.provider }}/{{ $labels.model }}"
+          description: >-
+            The gateway has stopped sending traffic to this target. Requests are being routed
+            to the next target in their fallback chain automatically. The circuit re-tests the
+            target with one request after the cooldown.
+          action: >-
+            Confirm the fallback target is healthy (Operations dashboard). Once the provider has
+            recovered you can close the circuit early with POST /admin/providers/{{ $labels.provider }}/{{ $labels.model }}/reset.
+
+      - alert: AllProvidersFailing
+        expr: sum (rate(gateway_errors_total{type="all_providers_failed"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Requests are failing on every provider in their chain"
+          description: >-
+            Some requests got 503 all_providers_failed: every target in their fallback chain failed
+            or had an open circuit. Callers are seeing errors.
+          action: >-
+            Check GET /admin/providers and /admin/providers/history to see which targets are down,
+            and consider adding another fallback target to the affected tiers.
+
+      - alert: TeamBudgetNearCap
+        expr: |
+          max by (team, period) (gateway_budget_spent_usd)
+            / max by (team, period) (gateway_budget_limit_usd) >= 0.8
+          and
+          max by (team, period) (gateway_budget_spent_usd)
+            / max by (team, period) (gateway_budget_limit_usd) < 1
+        labels:
+          severity: warning
+        annotations:
+          summary: "Team {{ $labels.team }} has used {{ $value | humanizePercentage }} of its {{ $labels.period }} budget"
+          description: "Requests from {{ $labels.team }} will be blocked with 402 when the budget is used up."
+          action: "Raise it with PUT /admin/teams/{{ $labels.team }}/limits if the spend is expected."
+
+      - alert: TeamBudgetExhausted
+        expr: |
+          max by (team, period) (gateway_budget_spent_usd)
+            / max by (team, period) (gateway_budget_limit_usd) >= 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "Team {{ $labels.team }} has used its whole {{ $labels.period }} budget"
+          description: "All requests from {{ $labels.team }} are being rejected with 402 until the period resets."
+          action: "Raise the budget with PUT /admin/teams/{{ $labels.team }}/limits, or confirm the block is intended."
+
+      - alert: LatencyP99AboveSLA
+        expr: |
+          histogram_quantile(0.99, sum by (le) (rate(gateway_request_duration_seconds_bucket{stream="false"}[5m]))) > 30
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 latency is {{ $value | humanizeDuration }} (SLA: 30s)"
+          description: "Non-streaming requests are slower than the 30-second SLA at the 99th percentile."
+          action: >-
+            Check the Performance dashboard: if provider latency is high, the provider is slow;
+            if gateway overhead is high, the gateway or Redis is the bottleneck.

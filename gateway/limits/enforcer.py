@@ -7,7 +7,11 @@ and reconciliation afterwards.
 """
 from dataclasses import dataclass, field
 
+from opentelemetry import trace
+
 from gateway.errors import GatewayError
+from gateway.observability import metrics as m
+from gateway.observability.tracing import noop_tracer
 from gateway.limits.budget import MICRO, BudgetManager, Reservation
 from gateway.limits.policy import EffectiveLimits
 from gateway.limits.rate_limiter import Bucket, RateLimiter
@@ -35,9 +39,11 @@ class Ticket:
 
 
 class Enforcer:
-    def __init__(self, limiter: RateLimiter, budgets: BudgetManager, global_cfg: dict | None = None):
+    def __init__(self, limiter: RateLimiter, budgets: BudgetManager, global_cfg: dict | None = None,
+                 tracer: trace.Tracer | None = None):
         self.limiter = limiter
         self.budgets = budgets
+        self.tracer = tracer or noop_tracer()
         g = global_cfg or {}
         self.global_rpm = g.get("requests_per_min")
         self.reserve = {**DEFAULT_RESERVE, **(g.get("priority_reserve") or {})}
@@ -65,8 +71,15 @@ class Enforcer:
                                f"{limits.tokens_per_min} tokens/min. Lower max_tokens or shorten the input.")
 
         buckets = self.buckets(team_id, limits, est_tokens)
-        decision = await self.limiter.acquire(buckets)
+        with self.tracer.start_as_current_span("gateway.rate_limit_check", attributes={
+                "gateway.team": team_id, "gateway.priority": limits.priority,
+                "gateway.estimated_tokens": est_tokens}) as span:
+            decision = await self.limiter.acquire(buckets)
+            span.set_attribute("gateway.rate_limit.allowed", decision.allowed)
+            if decision.denied_by:
+                span.set_attribute("gateway.rate_limit.denied_by", decision.denied_by)
         if not decision.allowed:
+            m.RATE_LIMITED.labels(team_id, decision.denied_by).inc()
             log_event("rate_limited", team=team_id, limit=decision.denied_by,
                       priority=limits.priority, retry_after_s=decision.retry_after_s)
             reason = ("Gateway is near capacity; lower-priority traffic is being held back"
@@ -78,7 +91,13 @@ class Enforcer:
 
         tpm_bucket = next((b for b in buckets if b.name == "team_tokens_per_min"), None)
         try:
-            reservation = await self.budgets.reserve(team_id, limits.budget, candidates, est_in, req.max_tokens)
+            with self.tracer.start_as_current_span("gateway.budget_check",
+                                                   attributes={"gateway.team": team_id}) as span:
+                reservation = await self.budgets.reserve(team_id, limits.budget, candidates, est_in, req.max_tokens)
+                if reservation:
+                    span.set_attributes({"gateway.budget.reserved_usd": reservation.reserved_micro / MICRO,
+                                         "gateway.budget.spent_usd": reservation.spent_after_micro / MICRO,
+                                         "gateway.budget.limit_usd": reservation.period.limit_usd})
         except GatewayError:
             if tpm_bucket:
                 await self.limiter.adjust(tpm_bucket, est_tokens)  # give the tokens back

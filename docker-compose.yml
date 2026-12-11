@@ -1,5 +1,8 @@
-# Dev:  docker compose up -d                 (Redis + Prometheus + Grafana; run the gateway with uvicorn)
+# Dev:  docker compose up -d                 (infrastructure only; run the gateway with uvicorn)
 # Full: docker compose --profile full up -d  (also runs the gateway in a container)
+#
+# UIs:  Grafana http://localhost:3000 (admin/admin) | Prometheus http://localhost:9090
+#       Jaeger  http://localhost:16686              | Alertmanager http://localhost:9093
 
 services:
   redis:
@@ -16,8 +19,33 @@ services:
     ports: ["9090:9090"]
     volumes:
       - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/alerts.yml:/etc/prometheus/alerts.yml:ro
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-lifecycle          # allows POST /-/reload after config changes
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    ports: ["9093:9093"]
+    environment:
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-https://hooks.slack.com/services/NOT/CONFIGURED}
+    volumes:
+      - ./infra/alertmanager/alertmanager.yml.tmpl:/etc/alertmanager/alertmanager.yml.tmpl:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        sed "s|__SLACK_WEBHOOK_URL__|$${SLACK_WEBHOOK_URL}|" /etc/alertmanager/alertmanager.yml.tmpl > /tmp/alertmanager.yml
+        && exec /bin/alertmanager --config.file=/tmp/alertmanager.yml --storage.path=/alertmanager
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    ports:
+      - "16686:16686"   # UI
+      - "4317:4317"     # OTLP gRPC (traces from the gateway)
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
 
   grafana:
     image: grafana/grafana:11.1.0
@@ -28,7 +56,7 @@ services:
     volumes:
       - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on: [prometheus]
+    depends_on: [prometheus, jaeger]
 
   gateway:
     profiles: ["full"]
@@ -36,6 +64,7 @@ services:
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
     ports: ["8000:8000"]
     depends_on:
       redis:

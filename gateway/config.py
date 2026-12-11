@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     pricing_config_path: str = "config/pricing.yaml"
     admin_api_key: str = "change-me"
     log_content: bool = False  # include response text in logs (off by default for privacy)
+    otel_exporter_otlp_endpoint: str = ""  # e.g. http://localhost:4317 (Jaeger); empty = don't export
 
     ollama_base_url: str = "http://localhost:11434"
     openai_api_key: str = ""

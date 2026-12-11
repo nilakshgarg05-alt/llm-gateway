@@ -18,4 +18,6 @@ class GatewayError(Exception):
 
 
 async def gateway_error_handler(_: Request, exc: GatewayError) -> JSONResponse:
+    from gateway.observability.metrics import ERRORS  # local import: avoid an import cycle
+    ERRORS.labels(str(exc.status_code), exc.type).inc()
     return exc.to_response()

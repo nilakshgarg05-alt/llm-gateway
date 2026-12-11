@@ -32,11 +32,13 @@ def build_team_index(teams_cfg: dict) -> dict[str, Team]:
 async def get_team(request: Request, authorization: str | None = Header(default=None)) -> Team:
     """FastAPI dependency: resolve `Authorization: Bearer <key>` to a Team."""
     unauthorized = {"WWW-Authenticate": "Bearer"}
-    if not authorization or not authorization.lower().startswith("bearer "):
-        raise GatewayError(401, "authentication_error", "Missing Bearer API key", headers=unauthorized)
+    with request.app.state.tracer.start_as_current_span("gateway.authenticate") as span:
+        if not authorization or not authorization.lower().startswith("bearer "):
+            raise GatewayError(401, "authentication_error", "Missing Bearer API key", headers=unauthorized)
 
-    key = authorization[7:].strip()
-    team = request.app.state.team_index.get(hash_key(key))
-    if team is None:
-        raise GatewayError(401, "authentication_error", "Invalid API key", headers=unauthorized)
-    return team
+        key = authorization[7:].strip()
+        team = request.app.state.team_index.get(hash_key(key))
+        if team is None:
+            raise GatewayError(401, "authentication_error", "Invalid API key", headers=unauthorized)
+        span.set_attribute("gateway.team", team.id)
+        return team

@@ -14,8 +14,13 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+
 from gateway.errors import GatewayError
+from gateway.observability import metrics as m
 from gateway.observability.logging import log_event
+from gateway.observability.tracing import noop_tracer
 from gateway.providers.base import Provider, ProviderError
 from gateway.resilience.circuit_breaker import CircuitBreaker, State
 from gateway.resilience.health import HealthTracker
@@ -65,10 +70,12 @@ class Router:
     def __init__(self, chains: dict[str, list[str]], providers: dict[str, Provider],
                  circuit_cfg: dict | None = None, retry_cfg: dict | None = None, health_cfg: dict | None = None,
                  redis=None, clock: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, rng: random.Random | None = None):
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, rng: random.Random | None = None,
+                 tracer: trace.Tracer | None = None):
         self.chains = chains
         self.providers = providers
         self.redis = redis
+        self.tracer = tracer or noop_tracer()
         self.clock = clock
         self.sleep = sleep
         self.rng = rng or random.Random()
@@ -96,6 +103,7 @@ class Router:
             self._breakers[target] = CircuitBreaker(
                 target, self.cb_threshold, self.cb_window_s, self.cb_cooldown_s,
                 clock=self.clock, on_change=self._on_circuit_change)
+            m.CIRCUIT_STATE.labels(*m.split_target(target)).set(0)
         return self._breakers[target]
 
     def tracker(self, target: str) -> HealthTracker:
@@ -109,11 +117,17 @@ class Router:
 
     def _on_circuit_change(self, target: str, old: State, new: State, reason: str) -> None:
         log_event("circuit_state_change", target=target, old=old.value, new=new.value, reason=reason)
+        provider, model = m.split_target(target)
+        m.CIRCUIT_STATE.labels(provider, model).set(m.CIRCUIT_VALUES[new.value])
+        m.CIRCUIT_TRANSITIONS.labels(provider, model, new.value).inc()
+        trace.get_current_span().add_event("circuit_state_change",
+                                           {"gateway.target": target, "from": old.value, "to": new.value})
         self._pending_history.append({"kind": "circuit", "target": target, "from": old.value,
                                       "to": new.value, "reason": reason})
 
     def _check_status_change(self, target: str) -> None:
         status = self.tracker(target).status(self.breaker(target).state.value)
+        m.PROVIDER_STATUS.labels(*m.split_target(target)).set(m.STATUS_VALUES[status])
         old = self._last_status.get(target, "unknown")
         if status != old:
             self._last_status[target] = status
@@ -161,23 +175,49 @@ class Router:
 
         for cand in cands:
             br = self.breaker(cand.target)
+            provider_name, model = cand.provider.name, cand.model
             for n in range(1, self.max_attempts + 1):
                 if not br.allow():
                     attempts.append(Attempt(cand.target, n, ok=False, skipped=f"circuit_{br.state.value}"))
+                    m.PROVIDER_ATTEMPTS.labels(provider_name, model, "skipped_circuit_open").inc()
+                    trace.get_current_span().add_event("target_skipped",
+                                                       {"gateway.target": cand.target, "reason": "circuit open"})
                     break
+                if n > 1:
+                    m.RETRIES.labels(provider_name, model).inc()
 
                 t0 = self.clock()
-                try:
-                    result = await op(cand)
-                except ProviderError as e:
-                    latency = round((self.clock() - t0) * 1000, 1)
-                    if not e.retryable:
-                        br.release_trial()
-                        attempts.append(Attempt(cand.target, n, False, latency, str(e)))
-                        e.attempts = attempts
+                error: ProviderError | None = None
+                with self.tracer.start_as_current_span(
+                        "gateway.llm_call", record_exception=False, set_status_on_exception=False,
+                        attributes={"gen_ai.system": provider_name, "gen_ai.request.model": model,
+                                    "gateway.target": cand.target, "gateway.attempt": n}) as span:
+                    try:
+                        result = await op(cand)
+                    except ProviderError as e:
+                        error = e
+                        span.set_status(Status(StatusCode.ERROR, e.message))
+                        span.set_attribute("error.type", "retryable" if e.retryable else "non_retryable")
+                        span.set_attribute("gateway.upstream_status", e.status_code)
+                    except BaseException as e:
+                        br.release_trial()  # cancelled or crashed: no verdict on the provider
+                        span.record_exception(e)
                         raise
-                    attempts.append(Attempt(cand.target, n, False, latency, str(e)))
-                    await self._record(cand, False, latency, e.message)
+                    latency = round((self.clock() - t0) * 1000, 1)
+                    span.set_attribute("gateway.latency_ms", latency)
+                    if error is None and isinstance(result, Completion):
+                        span.set_attributes({"gen_ai.usage.input_tokens": result.usage.input_tokens,
+                                             "gen_ai.usage.output_tokens": result.usage.output_tokens})
+
+                if error is not None:
+                    attempts.append(Attempt(cand.target, n, False, latency, str(error)))
+                    if not error.retryable:
+                        m.PROVIDER_ATTEMPTS.labels(provider_name, model, "non_retryable_error").inc()
+                        br.release_trial()
+                        error.attempts = attempts
+                        raise error
+                    m.PROVIDER_ATTEMPTS.labels(provider_name, model, "retryable_error").inc()
+                    await self._record(cand, False, latency, error.message)
 
                     if n == self.max_attempts or br.state != State.CLOSED:
                         break
@@ -186,12 +226,10 @@ class Router:
                         break
                     await self.sleep(delay)
                     continue
-                except BaseException:
-                    br.release_trial()  # cancelled or crashed: no verdict on the provider
-                    raise
 
-                latency = round((self.clock() - t0) * 1000, 1)
                 attempts.append(Attempt(cand.target, n, True, latency))
+                m.PROVIDER_ATTEMPTS.labels(provider_name, model, "ok").inc()
+                m.PROVIDER_LATENCY.labels(provider_name, model).observe(latency / 1000)
                 await self._record(cand, True, latency)
                 if len(attempts) > 1:
                     log_event("fallback_or_retry_succeeded", served_by=cand.target, attempts=len(attempts))
@@ -224,6 +262,7 @@ class Router:
 
     async def report_stream_failure(self, cand: Candidate, error: ProviderError) -> None:
         """A stream broke after its first chunk: count it against the provider."""
+        m.PROVIDER_ATTEMPTS.labels(cand.provider.name, cand.model, "stream_interrupted").inc()
         await self._record(cand, False, None, error.message)
 
     # ------------------------------------------------------------ probes & status

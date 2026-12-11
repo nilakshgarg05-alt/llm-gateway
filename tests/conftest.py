@@ -108,7 +108,14 @@ def mock_provider():
 
 
 @pytest.fixture
-def app_factory(clock, mono, sleeps, mock_provider):
+def spans():
+    """In-memory span exporter: every finished span of the test app lands here."""
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    return InMemorySpanExporter()
+
+
+@pytest.fixture
+def app_factory(clock, mono, sleeps, mock_provider, spans):
     def factory(config=None, admin_key=ADMIN_KEY):
         return create_app(
             redis_client=new_redis(),
@@ -119,6 +126,7 @@ def app_factory(clock, mono, sleeps, mock_provider):
             clock_ms=clock,
             now=lambda: datetime(2026, 12, 11, tzinfo=timezone.utc),
             router_opts={"clock": mono, "sleep": sleeps.fn, "rng": random.Random(0)},
+            span_exporter=spans,
         )
     return factory
 

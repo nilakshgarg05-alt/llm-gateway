@@ -10,6 +10,7 @@ from math import ceil
 
 from gateway.errors import GatewayError
 from gateway.limits.rate_limiter import _lua
+from gateway.observability import metrics as m
 from gateway.observability.logging import log_event
 
 MICRO = 1_000_000
@@ -92,6 +93,9 @@ class BudgetManager:
         limit = int(period.limit_usd * MICRO)
         allowed, spent = await self._reserve(keys=[key], args=[limit, worst_case, period.ttl_s])
         spent = int(spent)
+        m.BUDGET_LIMIT.labels(team_id, period.name).set(period.limit_usd)
+        if not allowed:
+            m.BUDGET_SPENT.labels(team_id, period.name).set(spent / MICRO)
 
         if not allowed:
             log_event("budget_blocked", team=team_id, period=period.id,
@@ -111,12 +115,14 @@ class BudgetManager:
         """Replace the reservation with the real cost. Returns the real cost in micro-dollars."""
         actual = self.pricing.cost_micro(provider, model, input_tokens, output_tokens)
         spent = int(await self.redis.incrby(res.key, actual - res.reserved_micro))
+        m.BUDGET_SPENT.labels(res.team_id, res.period.name).set(spent / MICRO)
         await self._maybe_warn(res, spent)
         return actual
 
     async def release(self, res: Reservation) -> None:
         """The call failed: nothing was spent."""
-        await self.redis.incrby(res.key, -res.reserved_micro)
+        spent = int(await self.redis.incrby(res.key, -res.reserved_micro))
+        m.BUDGET_SPENT.labels(res.team_id, res.period.name).set(spent / MICRO)
 
     async def _maybe_warn(self, res: Reservation, spent: int) -> None:
         if spent < res.warn_at * res.limit_micro:

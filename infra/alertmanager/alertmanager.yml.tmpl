@@ -1,0 +1,23 @@
+# Alertmanager config template. At container start, __SLACK_WEBHOOK_URL__ is replaced with
+# SLACK_WEBHOOK_URL from .env (see docker-compose.yml). Without a real webhook the alerts are
+# still visible at http://localhost:9093, but sending to Slack fails.
+
+route:
+  receiver: slack
+  group_by: [alertname, provider, model, team]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: slack
+    slack_configs:
+      - api_url: "__SLACK_WEBHOOK_URL__"
+        send_resolved: true
+        title: '{{ if eq .Status "firing" }}:rotating_light:{{ else }}:white_check_mark:{{ end }} [{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}'
+        text: |-
+          {{ range .Alerts }}*{{ .Annotations.summary }}*
+          {{ .Annotations.description }}
+          {{ if .Annotations.action }}*What to do:* {{ .Annotations.action }}{{ end }}
+          _severity: {{ .Labels.severity }}_
+          {{ end }}

@@ -1,0 +1,42 @@
+"""Settings (from .env / environment) and gateway policy config (from YAML)."""
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    redis_url: str = "redis://localhost:6379/0"
+    gateway_config_path: str = "config/gateway.yaml"
+    admin_api_key: str = "change-me"
+
+    ollama_base_url: str = "http://localhost:11434"
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+REQUIRED_SECTIONS = ("teams", "fallback_chains")
+
+
+def load_gateway_config(path: str | Path) -> dict[str, Any]:
+    """Load and minimally validate the gateway YAML config."""
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"Gateway config not found: {path}")
+
+    with path.open(encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+
+    missing = [s for s in REQUIRED_SECTIONS if s not in data]
+    if missing:
+        raise ValueError(f"Gateway config {path} is missing sections: {missing}")
+    return data

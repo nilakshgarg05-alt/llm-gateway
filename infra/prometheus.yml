@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  # Works both when the gateway runs locally (uvicorn) and in Docker (port 8000 published).
+  - job_name: llm-gateway
+    static_configs:
+      - targets: ["host.docker.internal:8000"]

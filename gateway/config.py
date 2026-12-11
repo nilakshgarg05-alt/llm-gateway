@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     redis_url: str = "redis://localhost:6379/0"
+    redis_max_connections: int = 512      # per gateway process (Redis handles 10k clients)
+    redis_pool_timeout_s: float = 10.0    # wait this long for a free connection before failing
+    shed_loop_lag_ms: float = 150         # reject new requests (503) above this event-loop lag; 0 = off
     gateway_config_path: str = "config/gateway.yaml"
     pricing_config_path: str = "config/pricing.yaml"
     admin_api_key: str = "change-me"

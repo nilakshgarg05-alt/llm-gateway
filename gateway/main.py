@@ -19,21 +19,23 @@ from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.trace import Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from starlette.background import BackgroundTask
 
 from gateway.admin.routes import router as admin_router
-from gateway.auth import Team, build_team_index, get_team
+from gateway.auth import Team, build_team_index, get_team, hash_key
 from gateway.config import Settings, get_settings, load_gateway_config, load_yaml
 from gateway.enrichment import enrich
 from gateway.errors import GatewayError, gateway_error_handler
 from gateway.limits import policy
-from gateway.limits.budget import BudgetManager, Pricing
+from gateway.limits.budget import MICRO, BudgetManager, Pricing
 from gateway.limits.enforcer import Enforcer, Ticket, estimate_input_tokens
 from gateway.limits.rate_limiter import RateLimiter
 from gateway.observability import metrics as m
-from gateway.observability.logging import log_request
+from gateway.observability.logging import log_event, log_request
 from gateway.observability.tracing import setup_tracing, usage_attributes
 from gateway.providers.base import Provider, ProviderError
 from gateway.providers.registry import build_providers
+from gateway.resilience.overload import LoopLagMonitor
 from gateway.resilience.router import Attempt, Candidate, Router
 from gateway.schemas import ChatRequest, ChatResponse, Usage
 
@@ -64,16 +66,39 @@ async def _run_to_completion(coro):
     return await asyncio.shield(_spawn(coro))
 
 
-class ReceivedAt:
-    """ASGI middleware: note when a request arrived, to measure gateway overhead."""
+_SHED_BODY = json.dumps({"error": {"type": "overloaded",
+                                   "message": "The gateway is at capacity; retry shortly"}}).encode()
 
-    def __init__(self, app):
-        self.app = app
+
+class GatewayApp(FastAPI):
+    """FastAPI, plus an outermost layer that runs before every middleware (tracing included):
+
+    - notes when a request arrived, so measured gateway overhead covers the whole stack;
+    - sheds load: when the event loop is saturated, /v1/chat is answered 503 + Retry-After at
+      once. Rejecting this early costs microseconds; a rejection that went through parsing,
+      tracing and validation would itself eat the CPU the gateway is short of.
+    """
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             scope.setdefault("state", {})["received_at"] = time.perf_counter()
-        await self.app(scope, receive, send)
+            if scope["path"] == "/v1/chat" and self.state.load.overloaded():
+                await self._shed(scope, send)
+                return
+        await super().__call__(scope, receive, send)
+
+    async def _shed(self, scope, send) -> None:
+        team = "unknown"
+        auth = dict(scope["headers"]).get(b"authorization", b"").decode("latin-1")
+        if auth.lower().startswith("bearer "):
+            found = self.state.team_index.get(hash_key(auth[7:].strip()))
+            team = found.id if found else team
+        m.REQUESTS.labels(team, "-", "none", "none", "overloaded").inc()
+        m.ERRORS.labels("503", "overloaded").inc()
+        await send({"type": "http.response.start", "status": 503, "headers": [
+            (b"content-type", b"application/json"), (b"retry-after", b"1"),
+            (b"content-length", str(len(_SHED_BODY)).encode())]})
+        await send({"type": "http.response.body", "body": _SHED_BODY})
 
 
 def create_app(redis_client=None, gateway_config: dict | None = None,
@@ -99,22 +124,28 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
     async def lifespan(app: FastAPI):
         owns_redis = app.state.redis is None
         if owns_redis:
-            app.state.redis = redis.from_url(settings.redis_url, decode_responses=True)
+            # Blocking pool: under a burst, requests wait briefly for a free connection
+            # instead of failing with "Too many connections" (found by the Phase 5 load test).
+            pool = redis.BlockingConnectionPool.from_url(
+                settings.redis_url, decode_responses=True,
+                max_connections=settings.redis_max_connections, timeout=settings.redis_pool_timeout_s)
+            app.state.redis = redis.Redis(connection_pool=pool)
             init_services(app)
         probes = asyncio.create_task(app.state.router.probe_loop())
+        lag = asyncio.create_task(app.state.load.run())
         yield
-        probes.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await probes
+        for task in (probes, lag):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         for p in app.state.providers.values():
             await p.aclose()
         if owns_redis:
             await app.state.redis.aclose()
         tracer_provider.shutdown()  # flush spans still in the export queue
 
-    app = FastAPI(title="LLM Gateway", version=VERSION, lifespan=lifespan)
+    app = GatewayApp(title="LLM Gateway", version=VERSION, lifespan=lifespan)
     app.add_exception_handler(GatewayError, gateway_error_handler)
-    app.add_middleware(ReceivedAt)
     app.include_router(admin_router)
     # Server span per request; continues the caller's trace if it sends a `traceparent` header.
     FastAPIInstrumentor.instrument_app(app, tracer_provider=tracer_provider, excluded_urls="health,metrics",
@@ -130,6 +161,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                               circuit_cfg=config.get("circuit_breaker"), retry_cfg=config.get("retry"),
                               health_cfg=config.get("health"), tracer=tracer, **(router_opts or {}))
     app.state.started_at = time.time()
+    app.state.load = LoopLagMonitor(settings.shed_loop_lag_ms)
     if redis_client is not None:
         init_services(app)
 
@@ -171,6 +203,11 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                 m.REQUESTS.labels(team.id, req.model, "none", "none", e.type).inc()
                 span.set_attribute("gateway.error_type", e.type)
                 span.set_status(Status(StatusCode.ERROR, e.message))
+                raise
+            except Exception:
+                # unexpected (e.g. Redis down): still visible on dashboards, not only in logs
+                m.REQUESTS.labels(team.id, req.model, "none", "none", "internal_error").inc()
+                m.ERRORS.labels("500", "internal_error").inc()
                 raise
             finally:
                 if not state["streaming"]:  # a stream decrements when it finishes
@@ -241,24 +278,42 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                 raise
             returned_at = time.perf_counter()
 
+            usage = result.usage
             with tracer.start_as_current_span("gateway.response_processing"):
                 headers, log = served(cand, attempts)
-                cost = await _run_to_completion(
-                    app.state.enforcer.settle(ticket, result.usage, cand.provider.name, cand.model))
+                cost = app.state.budgets.pricing.cost_micro(
+                    cand.provider.name, cand.model, usage.input_tokens, usage.output_tokens) / MICRO
                 body = ChatResponse(id=request_id, model_requested=req.model, model_served=cand.model,
                                     provider=cand.provider.name, content=result.content,
-                                    finish_reason=result.finish_reason, usage=result.usage)
+                                    finish_reason=result.finish_reason, usage=usage)
                 response = JSONResponse(body.model_dump(), headers=headers)
 
             done_at = time.perf_counter()
-            m.GATEWAY_OVERHEAD.observe((routed_at - received_at) + (done_at - returned_at))
-            finished(cand, "ok", result.usage, cost, done_at - received_at)
-            span.set_attributes(usage_attributes(result.usage.input_tokens, result.usage.output_tokens, cost))
-            span.set_attribute("gateway.latency_ms", elapsed_ms())
-            extra = {"response": result.content} if settings.log_content else {}
-            log_request(**log, status="ok", latency_ms=elapsed_ms(),
-                        input_tokens=result.usage.input_tokens, output_tokens=result.usage.output_tokens,
-                        cost_usd=cost, response_chars=len(result.content), **extra)
+            overhead_s = (routed_at - received_at) + (done_at - returned_at)
+            latency_ms = elapsed_ms()
+            m.GATEWAY_OVERHEAD.observe(overhead_s)
+            response.headers["X-Gateway-Overhead-Ms"] = f"{overhead_s * 1000:.2f}"
+            finished(cand, "ok", usage, cost, done_at - received_at)
+            span.set_attributes(usage_attributes(usage.input_tokens, usage.output_tokens, cost))
+            span.set_attribute("gateway.latency_ms", latency_ms)
+
+            async def account():
+                # Bookkeeping happens off the response path: the worst-case cost and tokens are
+                # already reserved, so settling later can never let a team overspend. It saves
+                # the client two or three Redis round trips.
+                try:
+                    await app.state.enforcer.settle(ticket, usage, cand.provider.name, cand.model)
+                except Exception as e:  # the reservation stays charged: errs on the safe side
+                    m.ERRORS.labels("-", "accounting_failed").inc()
+                    log_event("accounting_failed", request_id=request_id, team=team.id, error=repr(e))
+                extra = {"response": result.content} if settings.log_content else {}
+                log_request(**log, status="ok", latency_ms=latency_ms,
+                            input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                            cost_usd=cost, response_chars=len(result.content), **extra)
+
+            # Starts now and finishes even if the client disconnects; the ASGI call waits for it
+            # after the body is sent (so tests and graceful shutdown see a settled budget).
+            response.background = BackgroundTask(asyncio.shield, _spawn(account()))
             return response
 
         # ---- streaming

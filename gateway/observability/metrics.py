@@ -9,7 +9,7 @@ from prometheus_client import Counter, Gauge, Histogram
 # LLM calls range from milliseconds (mock, cache) to minutes (long generations).
 LATENCY_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300)
 # Time the gateway itself adds: should stay in the low milliseconds.
-OVERHEAD_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25)
+OVERHEAD_BUCKETS = (0.0005, 0.001, 0.0025, 0.005, 0.0075, 0.01, 0.015, 0.025, 0.05, 0.1, 0.25)
 
 # ---------------------------------------------------------------- traffic
 REQUESTS = Counter("gateway_requests_total", "Chat requests by outcome",
@@ -23,6 +23,8 @@ GATEWAY_OVERHEAD = Histogram("gateway_overhead_seconds",
                              buckets=OVERHEAD_BUCKETS)
 INFLIGHT = Gauge("gateway_inflight_requests", "Chat requests being processed now")
 ERRORS = Counter("gateway_errors_total", "Error responses by HTTP status and error type", ["status", "type"])
+EVENT_LOOP_LAG = Gauge("gateway_event_loop_lag_seconds",
+                       "How late the event loop runs scheduled work; high = CPU-saturated, requests are shed")
 
 # ---------------------------------------------------------------- tokens & money
 TOKENS = Counter("gateway_tokens_total", "Tokens processed", ["team", "provider", "model", "direction"])
@@ -51,7 +53,7 @@ STATUS_VALUES = {"unknown": -1, "healthy": 0, "degraded": 1, "down": 2}
 
 ALL_METRICS = [REQUESTS, REQUEST_DURATION, TIME_TO_FIRST_TOKEN, GATEWAY_OVERHEAD, INFLIGHT, ERRORS, TOKENS,
                COST, BUDGET_SPENT, BUDGET_LIMIT, RATE_LIMITED, PROVIDER_ATTEMPTS, PROVIDER_LATENCY, RETRIES,
-               FALLBACKS, CIRCUIT_STATE, CIRCUIT_TRANSITIONS, PROVIDER_STATUS]
+               FALLBACKS, CIRCUIT_STATE, CIRCUIT_TRANSITIONS, PROVIDER_STATUS, EVENT_LOOP_LAG]
 
 
 def split_target(target: str) -> tuple[str, str]:

@@ -20,7 +20,7 @@ async def test_health_ok_when_redis_up():
     body = r.json()
     assert body["status"] == "ok"
     assert body["redis"] == "up"
-    assert body["teams_loaded"] == 2
+    assert body["teams_loaded"] == len(load_gateway_config("config/gateway.yaml")["teams"]) >= 3
 
 
 async def test_health_degraded_when_redis_down():

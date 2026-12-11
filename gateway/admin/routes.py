@@ -92,6 +92,17 @@ async def reset_limits(team_id: str, request: Request, actor: str = Depends(requ
     return {"team": team_id, "effective_limits": limits.to_dict()}
 
 
+@router.delete("/teams/{team_id}/spend")
+async def reset_spend(team_id: str, request: Request, actor: str = Depends(require_admin)):
+    """Zero the team's spend for the current day and month (demos, load tests, refunds)."""
+    _team_cfg(request, team_id)
+    state = request.app.state
+    before = await state.budgets.reset_spend(team_id)
+    await policy.audit(state.redis, actor, "reset_spend", team_id, {"spent_usd": before},
+                       {"spent_usd": {k: 0 for k in before}})
+    return {"team": team_id, "previous_spend_usd": before}
+
+
 # ------------------------------------------------------------------ providers (Phase 3)
 
 @router.get("/providers")

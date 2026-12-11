@@ -135,6 +135,20 @@ class BudgetManager:
                       spent_usd=spent / MICRO, limit_usd=res.period.limit_usd,
                       used_pct=round(100 * spent / res.limit_micro, 1))
 
+    async def reset_spend(self, team_id: str) -> dict:
+        """Zero the current day's and month's spend (demos, tests, refunds). Returns the old values.
+        Requests in flight still settle against the zeroed counter, so it may briefly show a
+        small negative or positive drift; reset while the team is idle for exact numbers."""
+        now = self.now()
+        before = {}
+        for cfg in ({"daily_usd": 0}, {"monthly_usd": 0}):
+            period = budget_period(cfg, now)
+            key = self.spend_key(team_id, period)
+            before[period.name] = round(int(await self.redis.get(key) or 0) / MICRO, 6)
+            await self.redis.delete(key, f"gw:budget_warned:{team_id}:{period.id}")
+            m.BUDGET_SPENT.labels(team_id, period.name).set(0)
+        return before
+
     async def status(self, team_id: str, budget_cfg: dict | None) -> dict | None:
         period = budget_period(budget_cfg or {}, self.now())
         if period is None:

@@ -1,5 +1,7 @@
-# Dev:  docker compose up -d                 (infrastructure only; run the gateway with uvicorn)
-# Full: docker compose --profile full up -d  (also runs the gateway in a container)
+# First time: docker compose run --rm setup                (creates .env with team + admin keys)
+# Full:       docker compose --profile full up -d --build  (gateway + Redis + observability stack)
+# Dev:        docker compose up -d                         (infrastructure only; run uvicorn yourself)
+# Load test:  python loadtest/run.py                       (k6 in a container against the gateway)
 #
 # UIs:  Grafana http://localhost:3000 (admin/admin) | Prometheus http://localhost:9090
 #       Jaeger  http://localhost:16686              | Alertmanager http://localhost:9093
@@ -61,11 +63,51 @@ services:
   gateway:
     profiles: ["full"]
     build: .
-    env_file: .env
-    environment:
+    image: llm-gateway:latest
+    env_file:
+      - path: .env
+        required: false    # without it the gateway still runs: mock + Ollama, admin API off
+    environment:          # these override .env, which points at localhost for local dev
       REDIS_URL: redis://redis:6379/0
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4317
+      OLLAMA_BASE_URL: http://host.docker.internal:11434   # Ollama runs on the host
+    volumes:
+      - ./config:/app/config:ro     # edit limits/chains without rebuilding (restart to apply)
     ports: ["8000:8000"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       redis:
         condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  # One-off: API keys for every team in config/gateway.yaml + an admin key, written to .env.
+  # Same as `python scripts/setup_demo.py`, without needing Python on the host.
+  setup:
+    profiles: ["setup"]
+    build: .
+    image: llm-gateway:latest
+    user: root              # writes .env and config/gateway.yaml in the project folder
+    volumes:
+      - .:/work
+    working_dir: /work
+    entrypoint: ["python", "scripts/setup_demo.py"]
+
+  # Load test: docker compose --profile loadtest run --rm k6   (or: python loadtest/run.py)
+  k6:
+    profiles: ["loadtest"]
+    image: grafana/k6:0.54.0
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./loadtest/results:/results
+    environment:
+      GATEWAY_URL: ${GATEWAY_URL:-http://gateway:8000}
+      ADMIN_API_KEY: ${ADMIN_API_KEY}
+      DEV_KEY_SEARCH_TEAM: ${DEV_KEY_SEARCH_TEAM}
+      DEV_KEY_BATCH_JOBS: ${DEV_KEY_BATCH_JOBS}
+      DEV_KEY_CHAT_APP: ${DEV_KEY_CHAT_APP}
+      SCENARIO: ${SCENARIO:-steady}     # baseline | steady | spike (run.py sets it per phase)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command: ["run", "--summary-trend-stats=avg,min,med,p(90),p(95),p(99),max", "/scripts/k6_script.js"]

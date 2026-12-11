@@ -6,3 +6,6 @@ __pycache__/
 .idea/
 .vscode/
 *.log
+
+# load test raw output (REPORT.md is kept)
+loadtest/results/*.json

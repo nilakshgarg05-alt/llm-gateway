@@ -16,10 +16,19 @@ teams:
       blocked_terms: []
   batch-jobs:
     api_key_hash: "sha256:53aa91d9bc363c174f1b310cfe946bdca43de512aadf6562f33b529fe2e21cd0"
-    allowed_models: [tier-fast]
+    allowed_models: [tier-fast, tier-mock]
     rate_limit: { requests_per_min: 20, tokens_per_min: 20000 }
     budget: { monthly_usd: 10, warn_at: 0.8 }
     priority: low
+  chat-app:
+    api_key_hash: "sha256:a3fed0ebf2a01ac3f057b6260f1c86946dc663adf8d27949729069e5b5b0d662"
+    allowed_models: [tier-fast, tier-mock]
+    rate_limit: { requests_per_min: 120, tokens_per_min: 100000 }
+    budget: { daily_usd: 5, warn_at: 0.8 }
+    priority: normal
+    enrichment:
+      system_prompt: "You are a friendly customer-support assistant."
+      blocked_terms: ["password dump", "credit card number"]
 
 # Providers without an API key in .env are skipped, so each chain falls
 # through to the first provider that is configured.
@@ -32,7 +41,7 @@ fallback_chains:
 # of it free: when the gateway is busy, low-priority (batch) traffic is held back
 # first, so high-priority (user-facing) traffic still gets through.
 global_limits:
-  requests_per_min: 300
+  requests_per_min: 30000     # sized for the Phase 5 load test (5,000+ requests in ~1 min)
   priority_reserve: { high: 0.0, normal: 0.1, low: 0.3 }
 
 providers:

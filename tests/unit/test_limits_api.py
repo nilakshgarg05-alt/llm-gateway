@@ -134,6 +134,22 @@ async def test_reset_limits(client):
     assert r.json()["effective_limits"]["priority"] == "high"
 
 
+async def test_reset_spend_unblocks_team(client):
+    await client.put("/admin/teams/search-team/limits", json={"daily_usd": 0.012}, headers=admin())
+    codes = [(await client.post(CHAT, json=chat_body(max_tokens=100), headers=auth())).status_code
+             for _ in range(4)]
+    assert 402 in codes
+    r = await client.delete("/admin/teams/search-team/spend", headers=admin())
+    assert r.status_code == 200 and r.json()["previous_spend_usd"]["daily"] > 0
+    u = (await client.get("/admin/teams/search-team/usage", headers=admin())).json()
+    assert u["budget"]["spent_usd"] == 0
+    await client.put("/admin/teams/search-team/limits", json={"requests_per_min": 100}, headers=admin())
+    assert (await client.post(CHAT, json=chat_body(max_tokens=100), headers=auth())).status_code == 200
+    audit = (await client.get("/admin/audit", headers=admin())).json()["entries"]
+    assert any(e["action"] == "reset_spend" for e in audit)
+    assert (await client.delete("/admin/teams/ghost/spend", headers=admin())).status_code == 404
+
+
 async def test_usage_endpoint(client):
     await client.post(CHAT, json=chat_body(max_tokens=100), headers=auth())
     u = (await client.get("/admin/teams/search-team/usage", headers=admin())).json()

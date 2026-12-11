@@ -103,10 +103,10 @@ services:
       - ./loadtest/results:/results
     environment:
       GATEWAY_URL: ${GATEWAY_URL:-http://gateway:8000}
-      ADMIN_API_KEY: ${ADMIN_API_KEY}
-      DEV_KEY_SEARCH_TEAM: ${DEV_KEY_SEARCH_TEAM}
-      DEV_KEY_BATCH_JOBS: ${DEV_KEY_BATCH_JOBS}
-      DEV_KEY_CHAT_APP: ${DEV_KEY_CHAT_APP}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+      DEV_KEY_SEARCH_TEAM: ${DEV_KEY_SEARCH_TEAM:-}
+      DEV_KEY_BATCH_JOBS: ${DEV_KEY_BATCH_JOBS:-}
+      DEV_KEY_CHAT_APP: ${DEV_KEY_CHAT_APP:-}
       SCENARIO: ${SCENARIO:-steady}     # baseline | steady | spike (run.py sets it per phase)
     extra_hosts:
       - "host.docker.internal:host-gateway"

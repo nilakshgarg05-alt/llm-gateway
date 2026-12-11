@@ -3,7 +3,7 @@
 A production-style API gateway in front of LLM providers (OpenAI, Anthropic, Ollama) with
 per-team rate limiting and budgets, automatic fallback routing, and full observability.
 
-> 🚧 Work in progress: Phase 1 (unified proxy) complete. See [WORKFLOW.md](WORKFLOW.md) for the roadmap.
+> 🚧 Work in progress: Phases 1–2 (unified proxy, rate limiting and budgets) complete. See [WORKFLOW.md](WORKFLOW.md) for the roadmap.
 
 ## What works now
 - **One API, many providers:** OpenAI, Anthropic, Ollama and a mock provider behind `POST /v1/chat`
@@ -11,7 +11,29 @@ per-team rate limiting and budgets, automatic fallback routing, and full observa
 - **Model tiers:** a team asks for `tier-fast` / `tier-smart`; the gateway picks the provider
 - **Streaming:** Server-Sent Events passthrough, with usage reported at the end
 - **Request enrichment:** per-team system prompt and blocked terms
-- **Structured JSON logs** per request: team, provider, tokens, latency, time to first token
+- **Structured JSON logs** per request: team, provider, tokens, cost, latency, time to first token
+- **Rate limiting:** per-team requests/min and tokens/min, as token buckets in Redis
+  (atomic Lua, shared by every gateway replica, Redis server clock). `429` + `Retry-After`.
+- **Priority tiers:** a global capacity bucket where low-priority teams must leave a reserve,
+  so user-facing traffic still gets through when batch jobs are busy
+- **Budgets:** per-team monthly or daily USD caps. The worst-case cost is reserved atomically
+  before the call and settled to the real cost after, so concurrent requests cannot overshoot.
+  Warning header and log at `warn_at` (default 80%), `402` when the cap is hit.
+- **Admin API:** view usage, change limits and budgets live (no restart), audit log of every change
+
+## Admin API
+
+Send `X-Admin-Key: <ADMIN_API_KEY from .env>` and, optionally, `X-Admin-User: <your name>` for the audit log.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/admin/teams` | Every team's effective limits |
+| GET | `/admin/teams/{id}/usage` | Requests/tokens available now, budget spent |
+| PUT | `/admin/teams/{id}/limits` | Change `requests_per_min`, `tokens_per_min`, `monthly_usd` / `daily_usd`, `warn_at`, `priority` |
+| DELETE | `/admin/teams/{id}/limits` | Drop overrides, back to `config/gateway.yaml` |
+| GET | `/admin/audit` | Who changed what, and when |
+
+Prices used for budgets are in [config/pricing.yaml](config/pricing.yaml).
 
 ## Using it
 
@@ -27,8 +49,10 @@ curl -X POST http://localhost:8000/v1/chat `
 | Status | Meaning |
 |---|---|
 | 401 | Missing or invalid API key |
+| 402 | Team budget used up |
 | 403 | Team not allowed to use that model tier |
-| 400 | Unknown tier or blocked content |
+| 400 | Unknown tier, blocked content, or request larger than the team's tokens/min |
+| 429 | Rate limited: wait `Retry-After` seconds |
 | 502 / 503 / 504 | Provider error / unavailable / timed out |
 
 ## Quick start

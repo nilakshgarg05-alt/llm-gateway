@@ -1,0 +1,17 @@
+# USD per 1 million tokens, used to compute cost and enforce team budgets.
+# Keys are "provider/model"; "provider/*" matches any model of that provider.
+# A model missing here is treated as free (and logged once as "pricing_missing").
+#
+# Prices change: check each provider's pricing page before relying on these numbers.
+
+models:
+  openai/gpt-4o:              { input: 2.50, output: 10.00 }
+  anthropic/claude-opus-5-5:  { input: 4.00, output: 20.00 }
+  anthropic/claude-sonnet-5-5: { input: 2.00, output: 10.00 }
+  anthropic/claude-haiku-5-5: { input: 0.10, output: 0.50 }
+
+  # Local models cost nothing per token.
+  ollama/*: { input: 0, output: 0 }
+
+  # Fake prices so budget enforcement can be demonstrated without spending real money.
+  mock/*: { input: 1000.00, output: 2000.00 }

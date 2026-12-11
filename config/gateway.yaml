@@ -28,6 +28,13 @@ fallback_chains:
   tier-fast: [ollama/llama3.1:8b, mock/fast]
   tier-mock: [mock/echo]
 
+# Gateway-wide capacity shared by all teams. Lower priorities must leave a share
+# of it free: when the gateway is busy, low-priority (batch) traffic is held back
+# first, so high-priority (user-facing) traffic still gets through.
+global_limits:
+  requests_per_min: 300
+  priority_reserve: { high: 0.0, normal: 0.1, low: 0.3 }
+
 providers:
   mock: { latency_ms: 50, fail_rate: 0.0 }
   ollama: { timeout_s: 120 }

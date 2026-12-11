@@ -1,25 +1,21 @@
-import fakeredis
-import httpx
 import pytest
 
 from gateway.config import load_gateway_config
 from gateway.main import create_app
+from tests.conftest import client_for, new_redis
 
 
 class BrokenRedis:
+    def register_script(self, _):
+        return None
+
     async def ping(self):
         raise ConnectionError("redis unreachable")
 
 
-async def get(app, path):
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        return await client.get(path)
-
-
 async def test_health_ok_when_redis_up():
-    app = create_app(redis_client=fakeredis.FakeAsyncRedis())
-    r = await get(app, "/health")
+    app = create_app(redis_client=new_redis())  # real config files
+    r = await client_for(app).get("/health")
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok"
@@ -29,14 +25,14 @@ async def test_health_ok_when_redis_up():
 
 async def test_health_degraded_when_redis_down():
     app = create_app(redis_client=BrokenRedis())
-    r = await get(app, "/health")
+    r = await client_for(app).get("/health")
     assert r.status_code == 503
     assert r.json()["redis"] == "down"
 
 
 async def test_metrics_endpoint():
-    app = create_app(redis_client=fakeredis.FakeAsyncRedis())
-    r = await get(app, "/metrics")
+    app = create_app(redis_client=new_redis())
+    r = await client_for(app).get("/metrics")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/plain")
 

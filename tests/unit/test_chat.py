@@ -1,10 +1,6 @@
-from tests.conftest import BATCH_KEY, auth, parse_sse
+from tests.conftest import BATCH_KEY, auth, chat_body as body, parse_sse
 
 CHAT = "/v1/chat"
-
-
-def body(model="tier-fast", text="hello gateway", **kw):
-    return {"model": model, "messages": [{"role": "user", "content": text}], **kw}
 
 
 # ---------------------------------------------------------------- auth / policy

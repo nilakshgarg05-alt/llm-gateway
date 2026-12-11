@@ -11,5 +11,9 @@ if not logger.handlers:
     logger.propagate = False
 
 
+def log_event(event: str, **fields) -> None:
+    logger.info(json.dumps({"event": event, **fields}, default=str))
+
+
 def log_request(**fields) -> None:
-    logger.info(json.dumps({"event": "llm_request", **fields}, default=str))
+    log_event("llm_request", **fields)

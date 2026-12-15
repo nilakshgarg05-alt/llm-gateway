@@ -1,0 +1,5 @@
+route:
+  receiver: dashboard
+  group_by: [alertname, provider, model, team]
+receivers:
+  - name: dashboard

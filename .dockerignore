@@ -1,5 +1,7 @@
 .venv
 .env
+.env.*
+.vercel
 .git
 __pycache__
 .pytest_cache

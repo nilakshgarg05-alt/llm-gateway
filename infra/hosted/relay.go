@@ -7,6 +7,7 @@ import (
     "encoding/json"
     "io"
     "log"
+    "net"
     "net/http"
     "net/http/httputil"
     "net/url"
@@ -82,19 +83,14 @@ func receive(w http.ResponseWriter, r *http.Request) {
 }
 
 func ready(w http.ResponseWriter, r *http.Request) {
-    c := http.Client{Timeout: 2*time.Second}
-    for _, addr := range []string{"3000/api/health", "9090/prometheus/-/ready",
-        "9093/alerts/-/ready", "16686/jaeger/api/services"} {
-        resp, err := c.Get("http://127.0.0.1:" + addr)
+    for _, port := range []string{"3000", "9090", "9093", "16686", "4318"} {
+        conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second)
         if err != nil {
+            log.Printf("waiting for localhost:%s", port)
             http.Error(w, "starting", 503)
             return
         }
-        resp.Body.Close()
-        if resp.StatusCode != 200 {
-            http.Error(w, "unavailable", 503)
-            return
-        }
+        conn.Close()
     }
     w.WriteHeader(200)
 }
@@ -117,7 +113,7 @@ func main() {
     handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         w.Header().Set("Cache-Control", "private, no-store")
         w.Header().Set("X-Content-Type-Options", "nosniff")
-        if r.URL.Path == "/ready" && r.Method == "GET" {
+        if r.URL.Path == "/ready" && (r.Method == "GET" || r.Method == "HEAD") {
             ready(w, r)
             return
         }

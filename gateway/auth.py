@@ -2,7 +2,8 @@
 import hashlib
 from dataclasses import dataclass, field
 
-from fastapi import Header, Request
+from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from gateway.errors import GatewayError
 
@@ -29,14 +30,18 @@ def build_team_index(teams_cfg: dict) -> dict[str, Team]:
     return index
 
 
-async def get_team(request: Request, authorization: str | None = Header(default=None)) -> Team:
+team_bearer = HTTPBearer(scheme_name="TeamKey", auto_error=False,
+                         description="Enter your team API key without the Bearer prefix.")
+
+
+async def get_team(request: Request, credentials: HTTPAuthorizationCredentials | None = Depends(team_bearer)) -> Team:
     """FastAPI dependency: resolve `Authorization: Bearer <key>` to a Team."""
     unauthorized = {"WWW-Authenticate": "Bearer"}
     with request.app.state.tracer.start_as_current_span("gateway.authenticate") as span:
-        if not authorization or not authorization.lower().startswith("bearer "):
+        if credentials is None:
             raise GatewayError(401, "authentication_error", "Missing Bearer API key", headers=unauthorized)
 
-        key = authorization[7:].strip()
+        key = credentials.credentials.strip()
         team = request.app.state.team_index.get(hash_key(key))
         if team is None:
             raise GatewayError(401, "authentication_error", "Invalid API key", headers=unauthorized)

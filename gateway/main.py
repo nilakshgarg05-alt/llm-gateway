@@ -150,7 +150,8 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
 
     app = GatewayApp(title="LLM Gateway", version=VERSION, lifespan=lifespan)
     app.add_exception_handler(GatewayError, gateway_error_handler)
-    app.include_router(admin_router)
+    show_admin = not settings.vercel or settings.admin_api_key not in ("", "change-me")
+    app.include_router(admin_router, include_in_schema=show_admin)
     # Server span per request; continues the caller's trace if it sends a `traceparent` header.
     FastAPIInstrumentor.instrument_app(app, tracer_provider=tracer_provider, excluded_urls="health,metrics",
                                        exclude_spans=["receive", "send"])
@@ -193,7 +194,8 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
         }
         return JSONResponse(body, status_code=200 if healthy else 503)
 
-    @app.get("/metrics", dependencies=[Depends(require_admin)] if settings.vercel else [])
+    @app.get("/metrics", dependencies=[Depends(require_admin)] if settings.vercel else [],
+             include_in_schema=show_admin)
     async def metrics():
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 

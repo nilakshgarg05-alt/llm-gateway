@@ -11,6 +11,13 @@ class Message(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = {"json_schema_extra": {"examples": [{
+        "model": "tier-mock",
+        "messages": [{"role": "user", "content": "Hello gateway"}],
+        "max_tokens": 64,
+        "stream": False,
+    }]}}
+
     model: str = Field(description="A model tier the team is allowed to use, e.g. 'tier-fast'")
     messages: list[Message] = Field(min_length=1)
     max_tokens: int = Field(1024, ge=1, le=128_000)

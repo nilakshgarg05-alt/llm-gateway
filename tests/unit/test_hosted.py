@@ -32,3 +32,12 @@ async def test_hosted_docs_chat_and_private_metrics(spans):
         assert (await client.get("/metrics", headers=admin())).status_code == 200
         reply = await client.post("/v1/chat", headers=auth(), json=chat_body())
         assert reply.status_code == 200 and reply.json()["provider"] == "mock"
+
+
+def test_browser_chat_documents_bearer_auth_and_a_valid_example(spans):
+    settings = Settings(_env_file=None, vercel=True, admin_api_key="")
+    schema = create_app(settings=settings, redis_client=new_redis(), span_exporter=spans).openapi()
+    assert schema["components"]["securitySchemes"]["TeamKey"]["scheme"] == "bearer"
+    assert schema["paths"]["/v1/chat"]["post"]["security"] == [{"TeamKey": []}]
+    assert schema["components"]["schemas"]["ChatRequest"]["examples"][0]["model"] == "tier-mock"
+    assert "/admin/teams" not in schema["paths"] and "/metrics" not in schema["paths"]

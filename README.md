@@ -7,6 +7,9 @@ is traced, measured and costed.
 
 **Python · FastAPI · Redis (Lua) · OpenTelemetry · Jaeger · Prometheus · Grafana · Alertmanager · Docker · k6**
 
+For a walkthrough of the code and request flow, see the
+[project guide (PDF)](docs/LLM_Gateway_Project_Guide.pdf).
+
 ## Why
 
 When every team calls LLM APIs directly, nobody can say who spent what, one runaway batch job

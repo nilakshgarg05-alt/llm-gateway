@@ -15,9 +15,9 @@ export GF_LOG_LEVEL=warn
 # Only the authenticated relay listens on an external interface.
 GOMEMLIMIT=64MiB prometheus --config.file=prometheus.yaml --storage.tsdb.path=/tmp/prom \
   --storage.tsdb.retention.time=12h --storage.tsdb.retention.size=100MB \
-  --web.listen-address=127.0.0.1:9090 --web.route-prefix=/prometheus --log.level=warn &
+  --web.listen-address=127.0.0.1:9090 --web.external-url="${GF_SERVER_ROOT_URL}prometheus" --web.route-prefix=/prometheus --log.level=warn &
 GOMEMLIMIT=32MiB alertmanager --config.file=alerts.yaml --storage.path=/tmp/am \
-  --cluster.listen-address= --web.listen-address=127.0.0.1:9093 --web.route-prefix=/alerts --log.level=warn &
-OTEL_TRACES_EXPORTER=none GOMEMLIMIT=64MiB jaeger --config=/opt/monitor/jaeger.yaml &
+  --cluster.listen-address= --web.listen-address=127.0.0.1:9093 --web.external-url="${GF_SERVER_ROOT_URL}alerts" --web.route-prefix=/alerts --log.level=warn &
+GOMEMLIMIT=64MiB jaeger --config=/opt/monitor/jaeger.yaml &
 GOMEMLIMIT=185MiB /run.sh &
 exec relay

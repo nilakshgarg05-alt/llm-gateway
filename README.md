@@ -12,14 +12,21 @@ For a walkthrough of the code and request flow, see the
 
 ## Hosted monitoring
 
-[Open Grafana](https://llm-gateway-gray.vercel.app/) with the monitoring login.
-The Operations, Business and Performance dashboards link to
-[Prometheus](https://llm-gateway-monitor-nilaksh.onrender.com/prometheus/),
-[Jaeger](https://llm-gateway-monitor-nilaksh.onrender.com/jaeger/) and
-[Alertmanager](https://llm-gateway-monitor-nilaksh.onrender.com/alerts/).
-The same login covers all four. Team API keys are separate.
+[Sign in to LLM Gateway](https://llm-gateway-gray.vercel.app/) with your monitoring
+username and password. The overview shows recent requests, latency and token usage.
 
-Open Grafana before testing chat. The [free Render service](https://render.com/docs/free)
+| Choose a dashboard | What you can check |
+| --- | --- |
+| **Operations** | Provider health, errors and failover |
+| **Performance** | Response times and streaming speed |
+| **Usage & costs** | Token usage and simulated spending by team |
+
+Choose **Overview** in Grafana to return. **More tools** opens Prometheus, Jaeger,
+Alertmanager or the API docs. **Sign out** ends your session across all four monitoring
+tools. The session lasts up to 12 hours and ends sooner if the service restarts.
+Chat requests in the API docs use a separate team key.
+
+The [free Render service](https://render.com/docs/free)
 sleeps after 15 minutes without inbound traffic and can take about a minute to wake.
 History resets on restart. After sending a few requests, allow two 10-second scrapes
 for rate graphs. Empty error, retry and fallback panels are normal without those events.

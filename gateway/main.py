@@ -32,6 +32,7 @@ from gateway.limits.enforcer import Enforcer, Ticket, estimate_input_tokens
 from gateway.limits.rate_limiter import RateLimiter
 from gateway.observability import metrics as m
 from gateway.observability.logging import log_event, log_request
+from gateway.observability.hosted import HostedTelemetry
 from gateway.observability.tracing import setup_tracing, usage_attributes
 from gateway.providers.base import Provider, ProviderError
 from gateway.providers.registry import build_providers
@@ -85,6 +86,14 @@ class GatewayApp(FastAPI):
             if scope["path"] == "/v1/chat" and self.state.load.overloaded():
                 await self._shed(scope, send)
                 return
+        monitor = self.state.monitor
+        if monitor and scope["type"] == "http" and scope["path"] == "/v1/chat":
+            # ASGI returns after the response body, settlement and span completion.
+            with monitor.capture() as spans:
+                await super().__call__(scope, receive, send)
+            if scope["state"].get("team_authenticated"):
+                await monitor.publish(spans)
+            return
         await super().__call__(scope, receive, send)
 
     async def _shed(self, scope, send) -> None:
@@ -110,7 +119,10 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
     settings = settings or get_settings()
     config = gateway_config or load_gateway_config(settings.gateway_config_path)
     pricing_cfg = pricing if pricing is not None else load_yaml(settings.pricing_config_path)
-    tracer_provider = setup_tracing(settings.otel_exporter_otlp_endpoint, VERSION, span_exporter)
+    monitor = None
+    if settings.monitoring_url and settings.monitoring_token:
+        monitor = HostedTelemetry(settings.monitoring_url, settings.monitoring_token)
+    tracer_provider = setup_tracing(settings.otel_exporter_otlp_endpoint, VERSION, span_exporter or monitor)
     tracer = tracer_provider.get_tracer("gateway", VERSION)
 
     def init_services(app: FastAPI) -> None:
@@ -157,6 +169,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                                        exclude_spans=["receive", "send"])
 
     app.state.settings = settings
+    app.state.monitor = monitor
     app.state.tracer = tracer
     app.state.redis = redis_client
     app.state.gateway_config = config
@@ -172,7 +185,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
 
     @app.get("/", include_in_schema=False)
     async def home():
-        return RedirectResponse("/docs")
+        return RedirectResponse(settings.monitoring_url or "/docs")
 
     # ------------------------------------------------------------------ health
     @app.get("/health")
@@ -202,6 +215,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
     # -------------------------------------------------------------------- chat
     @app.post("/v1/chat")
     async def chat(req: ChatRequest, request: Request, team: Team = Depends(get_team)):
+        request.state.team_authenticated = True
         m.INFLIGHT.inc()
         state = {"streaming": False}
         with tracer.start_as_current_span("gateway.chat", attributes={

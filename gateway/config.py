@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     vercel: bool = False
+    monitoring_url: str = ""
+    monitoring_token: str = Field(default="", repr=False)
     redis_url: str = Field("redis://localhost:6379/0", validation_alias=AliasChoices("redis_url", "kv_url"))
     redis_max_connections: int = 512      # per gateway process (Redis handles 10k clients)
     redis_pool_timeout_s: float = 10.0    # wait this long for a free connection before failing

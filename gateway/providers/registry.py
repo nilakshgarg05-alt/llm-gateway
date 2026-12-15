@@ -8,12 +8,13 @@ from gateway.providers.openai import OpenAIProvider
 
 
 def build_providers(settings: Settings, provider_cfg: dict | None = None) -> dict[str, Provider]:
-    """Mock and Ollama are always registered. OpenAI and Anthropic only when a key is set."""
+    """Always register mock. Other providers require a URL or API key."""
     cfg = provider_cfg or {}
     providers: dict[str, Provider] = {
         "mock": MockProvider(**cfg.get("mock", {})),
-        "ollama": OllamaProvider(settings.ollama_base_url, **cfg.get("ollama", {})),
     }
+    if settings.ollama_base_url:
+        providers["ollama"] = OllamaProvider(settings.ollama_base_url, **cfg.get("ollama", {}))
     if settings.openai_api_key:
         providers["openai"] = OpenAIProvider(settings.openai_api_key, **cfg.get("openai", {}))
     if settings.anthropic_api_key:

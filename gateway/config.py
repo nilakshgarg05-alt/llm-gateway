@@ -4,13 +4,15 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    redis_url: str = "redis://localhost:6379/0"
+    vercel: bool = False
+    redis_url: str = Field("redis://localhost:6379/0", validation_alias=AliasChoices("redis_url", "kv_url"))
     redis_max_connections: int = 512      # per gateway process (Redis handles 10k clients)
     redis_pool_timeout_s: float = 10.0    # wait this long for a free connection before failing
     shed_loop_lag_ms: float = 150         # reject new requests (503) above this event-loop lag; 0 = off
@@ -20,7 +22,8 @@ class Settings(BaseSettings):
     log_content: bool = False  # include response text in logs (off by default for privacy)
     otel_exporter_otlp_endpoint: str = ""  # e.g. http://localhost:4317 (Jaeger); empty = don't export
 
-    ollama_base_url: str = "http://localhost:11434"
+    # A hosted function cannot reach the developer's local Ollama instance.
+    ollama_base_url: str = Field(default_factory=lambda data: "" if data["vercel"] else "http://localhost:11434")
     openai_api_key: str = ""
     anthropic_api_key: str = ""
 

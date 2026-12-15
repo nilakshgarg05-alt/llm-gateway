@@ -13,7 +13,7 @@ from datetime import datetime
 
 import redis.asyncio as redis
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -21,7 +21,7 @@ from opentelemetry.trace import Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.background import BackgroundTask
 
-from gateway.admin.routes import router as admin_router
+from gateway.admin.routes import require_admin, router as admin_router
 from gateway.auth import Team, build_team_index, get_team, hash_key
 from gateway.config import Settings, get_settings, load_gateway_config, load_yaml
 from gateway.enrichment import enrich
@@ -131,10 +131,14 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
                 max_connections=settings.redis_max_connections, timeout=settings.redis_pool_timeout_s)
             app.state.redis = redis.Redis(connection_pool=pool)
             init_services(app)
-        probes = asyncio.create_task(app.state.router.probe_loop())
-        lag = asyncio.create_task(app.state.load.run())
+        # Serverless instances can be suspended between requests. Periodic
+        # probes and lag measurements would be misleading after a resume.
+        tasks = [] if settings.vercel else [
+            asyncio.create_task(app.state.router.probe_loop()),
+            asyncio.create_task(app.state.load.run()),
+        ]
         yield
-        for task in (probes, lag):
+        for task in tasks:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
@@ -165,6 +169,10 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
     if redis_client is not None:
         init_services(app)
 
+    @app.get("/", include_in_schema=False)
+    async def home():
+        return RedirectResponse("/docs")
+
     # ------------------------------------------------------------------ health
     @app.get("/health")
     async def health():
@@ -185,7 +193,7 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
         }
         return JSONResponse(body, status_code=200 if healthy else 503)
 
-    @app.get("/metrics")
+    @app.get("/metrics", dependencies=[Depends(require_admin)] if settings.vercel else [])
     async def metrics():
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
@@ -200,7 +208,8 @@ def create_app(redis_client=None, gateway_config: dict | None = None,
             try:
                 return await handle_chat(req, request, team, span, state)
             except GatewayError as e:
-                m.REQUESTS.labels(team.id, req.model, "none", "none", e.type).inc()
+                tier = req.model if req.model in team.allowed_models else "unknown"
+                m.REQUESTS.labels(team.id, tier, "none", "none", e.type).inc()
                 span.set_attribute("gateway.error_type", e.type)
                 span.set_status(Status(StatusCode.ERROR, e.message))
                 raise

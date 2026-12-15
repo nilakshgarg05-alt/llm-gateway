@@ -1,10 +1,15 @@
 import json
+import os
 import random
 from datetime import datetime, timezone
 
 import fakeredis
 import httpx
 import pytest
+
+# Importing gateway.main constructs the default app. Keep pytest isolated
+# from any real trace collector configured in the developer's .env.
+os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = ""
 
 from gateway.auth import hash_key
 from gateway.config import Settings

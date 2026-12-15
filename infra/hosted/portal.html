@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{if .SignedIn}}Overview{{else}}Sign in{{end}} · LLM Gateway</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%233749ee'/%3E%3Cpath d='M6 18h5l4-10 4 16 3-9h4' fill='none' stroke='white' stroke-width='2.5'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box}
+:root{font-family:Inter,"Segoe UI",system-ui,sans-serif;color:#14203a;background:#f6f8fc;--muted:#586881;--accent:#3a50e4;--line:#dde3ef}
+body,h1,h2,p{margin:0}
+body{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+a{color:inherit;text-decoration:none}
+button,input{font:inherit}
+button,a,summary{touch-action:manipulation}
+button,summary{cursor:pointer}
+a:focus-visible,summary:focus-visible,button:focus-visible{outline:3px solid #839cff;outline-offset:4px}
+svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{display:flex;align-items:center;justify-content:space-between;padding:0 5%;min-height:82px;gap:14px}
+.brand,.plain,.primary,.row,.tools a{display:flex;align-items:center;gap:10px}
+.brand{font-size:19px;letter-spacing:-.65px;font-weight:700}
+.brand svg{width:35px;height:35px;border-radius:11px;background:linear-gradient(140deg,#526aff,#3044dc);padding:5px;stroke:white;box-shadow:0 3px 6px #3145cc22}
+.plain,.tools a{font-size:14px;color:#445371;font-weight:550;background:none;border:none;padding:8px 0}
+.plain:hover,.tools a:hover{color:var(--accent)}
+.plain svg,.tools svg{width:16px;height:16px}
+h1{font-size:clamp(29px,4vw,36px);line-height:1.18;letter-spacing:-1.2px;font-weight:680}
+p{color:var(--muted);line-height:1.55;font-size:15px}
+.login{isolation:isolate;background:radial-gradient(ellipse at 50% 35%,#fff 10%,#f5f7ff 62%,#edf2ff)}
+.sky{position:fixed;inset:0;z-index:-1;overflow:hidden;pointer-events:none;background-image:radial-gradient(#7e90c532 .9px,transparent .95px);background-size:22px 22px;mask-image:linear-gradient(transparent,#000 40%,#000 85%,transparent)}
+.sky svg{position:absolute;bottom:0;width:100%;height:90%;stroke:none}
+.login main{flex:1;display:grid;place-items:center;padding:32px 18px 110px}
+.panel{background:white;border:1px solid #e0e5f2;border-radius:22px;padding:40px 38px;width:100%;max-width:428px;box-shadow:0 22px 70px #26387812,0 3px 10px #26387806}
+.panel h1{font-size:30px;letter-spacing:-1px}
+.panel p{margin:9px 0 28px;font-size:14px}
+label{display:block;font-size:14px;font-weight:600;margin:19px 0 8px}
+.field{position:relative}
+.field>svg,.eye{position:absolute;top:50%;transform:translateY(-50%);color:#73819b}
+.field>svg{left:14px;width:18px}
+input{border:1px solid #cfd7e6;border-radius:10px;width:100%;min-height:48px;font-size:16px;padding:11px 44px;color:#14203a}
+input::placeholder{font-size:14px;color:#78869e}
+input:focus{outline:3px solid #4259ee1c;border-color:#495ff0}
+.eye{right:3px;background:none;border:0;padding:11px}
+.eye:hover{color:var(--accent)}
+.primary{justify-content:center;border:0;background:var(--accent);color:white;font-size:15px;font-weight:600;border-radius:10px;min-height:49px;width:100%;margin-top:26px;box-shadow:0 3px 7px #384ce322}
+.primary:hover{background:#2d41cc}
+.primary:disabled{opacity:.75}
+.error{font-size:14px;line-height:1.5;background:#fff2f1;border-radius:9px;color:#ab3134;padding:12px;margin-top:16px}
+.home header{background:white;border-bottom:1px solid var(--line);min-height:72px}
+.home main{width:min(1040px,91%);margin:52px auto}
+.row{justify-content:space-between;flex-wrap:wrap}
+.status{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:9px}
+.status:before{content:"";height:8px;width:8px;background:#98a4bc;border-radius:100%}
+.status.ok:before{background:#0eaa7a;box-shadow:0 0 0 4px #def7ed}
+.metrics,.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:18px 0 30px}
+.metrics,.cards a,details{background:white;border:1px solid var(--line);border-radius:16px}
+.metrics{gap:0;padding:24px 0;margin-bottom:12px}
+.metrics div{padding:0 26px}
+.metrics div+div{border-left:1px solid var(--line)}
+.metrics span{color:var(--muted);font-size:14px}
+.metrics b{display:block;font-size:29px;font-weight:620;letter-spacing:-.8px;margin-top:4px;font-variant-numeric:tabular-nums}
+#hint{font-size:14px}
+h2{font-size:20px;letter-spacing:-.55px;margin-top:38px}
+.cards a{padding:23px;display:flex;flex-direction:column;transition:box-shadow .18s,border-color .18s}
+.cards a:hover{border-color:#9caeff;box-shadow:0 7px 22px #303e8810}
+.cards a>svg{width:44px;height:44px;padding:10px;border-radius:12px;color:#354ddb;background:#ecf0ff}
+.cards a:nth-child(2)>svg{background:#dbf7f2;color:#087969}
+.cards a:nth-child(3)>svg{background:#f4ecff;color:#8042bf}
+.cards strong{font-size:18px;font-weight:650;letter-spacing:-.3px;margin:18px 0 7px}
+.cards p{font-size:14px;margin-bottom:22px}
+.cards .plain{color:var(--accent);margin-top:auto;padding:0}
+summary{font-weight:600;font-size:15px;padding:18px 23px}
+.tools{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;padding:0 23px 22px}
+.tools p{font-size:13px}
+@media(max-width:720px){
+header{min-height:66px}.brand{font-size:17px;gap:8px}.brand svg{width:31px;height:31px}
+.login main{padding-bottom:62px}.panel{padding:31px 23px}
+.plain{font-size:13px;gap:6px}.home main{margin-top:30px}
+.cards,.tools{grid-template-columns:1fr;gap:12px}
+.cards a{padding:18px}.cards strong{margin:12px 0 5px}.cards p{margin-bottom:12px}
+.metrics{padding:16px 0}.metrics div{padding:0 10px}.metrics span{font-size:12px}.metrics b{font-size:20px}
+.row{align-items:flex-start;flex-direction:column}.tools{grid-template-columns:1fr 1fr}
+}
+</style>
+</head>
+<body class="{{if .SignedIn}}home{{else}}login{{end}}">
+<svg aria-hidden="true" style="display:none" xmlns="http://www.w3.org/2000/svg">
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="out" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+</svg>
+<header>
+<a class="brand" href="/"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 13h5l4-10 4 18 3-10h4" stroke-width="2.2"/></svg>LLM Gateway</a>
+{{if .SignedIn}}
+<form method="post" action="/logout"><button class="plain" type="submit">Sign out <svg viewBox="0 0 24 24"><path d="M10 4H4v16h6m0-8h11m-5-5 5 5-5 5"/></svg></button></form>
+{{else}}
+<a class="plain" href="https://llm-gateway-gray.vercel.app/docs" target="_blank" rel="noopener">API docs <svg><use href="#out"/></svg></a>
+{{end}}
+</header>
+{{if .SignedIn}}
+<main>
+<div class="row"><h1>Overview</h1><span id="status" class="status">Checking for activity…</span></div>
+<section class="metrics" aria-label="Last five minutes">
+<div><span>Requests/min</span><b id="rpm">—</b></div>
+<div><span>Avg. latency</span><b id="latency">—</b></div>
+<div><span>Tokens/min</span><b id="tokens">—</b></div>
+</section>
+<p id="hint">Averages over the last 5 minutes. Updates every 30 seconds.</p>
+<h2>Grafana dashboards</h2>
+<nav class="cards" aria-label="Grafana dashboards">
+<a href="/d/llm-gw-ops/operations"><svg viewBox="0 0 24 24"><path d="M2 12h5l4-9 4 18 3-9h4"/></svg><strong>Operations</strong><p>Check which providers are online and see recent errors.</p><span class="plain">Open dashboard <svg><use href="#arrow"/></svg></span></a>
+<a href="/d/llm-gw-perf/performance"><svg viewBox="0 0 24 24"><path d="M3 18a10 10 0 1 1 18 0H3zm9-5 5-6"/><circle cx="12" cy="13" r="1.5"/></svg><strong>Performance</strong><p>See how fast requests finish and when streaming starts.</p><span class="plain">Open dashboard <svg><use href="#arrow"/></svg></span></a>
+<a href="/d/llm-gw-business/business"><svg viewBox="0 0 24 24"><path d="M3 3v18h18M8 16v-3m5 3V6m5 10V9"/></svg><strong>Usage &amp; costs</strong><p>Compare token usage and simulated spending across teams.</p><span class="plain">Open dashboard <svg><use href="#arrow"/></svg></span></a>
+</nav>
+<details><summary>More tools</summary><nav class="tools">
+<div><a href="/prometheus/">Prometheus <svg><use href="#out"/></svg></a><p>Explore metrics</p></div>
+<div><a href="/jaeger/">Jaeger <svg><use href="#out"/></svg></a><p>Trace a request</p></div>
+<div><a href="/alerts/">Alertmanager <svg><use href="#out"/></svg></a><p>Review alerts</p></div>
+<div><a href="https://llm-gateway-gray.vercel.app/docs">API docs <svg><use href="#out"/></svg></a><p>Try a chat request</p></div>
+</nav></details>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const query=async expr=>{
+ const res=await fetch('/prometheus/api/v1/query?query='+encodeURIComponent(expr),{redirect:'error'});
+ if(!res.ok)throw Error();
+ const value=Number((await res.json()).data.result[0]?.value[1]);
+ return Number.isFinite(value)?value:null;
+};
+async function update(){
+ const status=byId('status'), hint=byId('hint');
+ try{
+ const [rpm,ms,tokens]=await Promise.all(['sum(rate(gateway_requests_total[5m]))*60','sum(rate(gateway_request_duration_seconds_sum[5m]))*1000/sum(rate(gateway_request_duration_seconds_count[5m]))','sum(rate(gateway_tokens_total[5m]))*60'].map(query));
+ const fmt=n=>n===null?'—':n.toLocaleString(undefined,{maximumFractionDigits:2});
+ byId('rpm').textContent=fmt(rpm);
+ byId('latency').textContent=ms===null?'—':fmt(ms)+' ms';
+ byId('tokens').textContent=fmt(tokens);
+ status.className='status ok';status.textContent='Updated '+new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ hint.textContent=rpm?'Averages over the last 5 minutes. Updates every 30 seconds.':'No recent traffic. Send a chat from the API docs, then allow 30 seconds for metrics to appear.';
+ }catch{
+ status.className='status';status.textContent='Waiting for metrics';
+ hint.textContent='Metrics are temporarily unavailable. Refresh the page to reconnect.';
+ }
+}
+update();setInterval(update,30000);
+</script>
+{{else}}
+<div class="sky" aria-hidden="true"><svg viewBox="0 0 1440 820" preserveAspectRatio="none"><defs><linearGradient id="ribbon"><stop stop-color="#486df5"/><stop offset=".52" stop-color="#7792ff"/><stop offset="1" stop-color="#765ef2"/></linearGradient></defs><g id="waves" stroke="url(#ribbon)" stroke-width="1.1" fill="none"></g></svg></div>
+<main>
+<section class="panel">
+<h1>Welcome back</h1>
+<p>Sign in to your monitoring dashboards.</p>
+<form method="post" action="/login">
+<input type="hidden" name="next" value="{{.Next}}">
+<label for="username">Username</label>
+<div class="field"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 7 0 0 1 16 0"/></svg><input required id="username" name="username" placeholder="Enter your username" autocomplete="username" autocapitalize="none" spellcheck="false" value="{{.Username}}"></div>
+<label for="password">Password</label>
+<div class="field"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg><input required id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password"><button type="button" class="eye" aria-label="Show password"><svg viewBox="0 0 24 24"><path d="M2 12s3.4-7 10-7 10 7 10 7-3.4 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/><path id="slash" d="M3 3l18 18" visibility="hidden"/></svg></button></div>
+{{if .Error}}<div role="alert" class="error">{{.Error}}</div>{{end}}
+<button type="submit" class="primary">Sign in <svg><use href="#arrow"/></svg></button>
+</form>
+</section></main>
+<script>
+const eye=document.querySelector('.eye'),password=document.getElementById('password');
+eye.onclick=()=>{
+ const show=password.type==='password';
+ password.type=show?'text':'password';
+ eye.setAttribute('aria-label',show?'Hide password':'Show password');
+ document.getElementById('slash').setAttribute('visibility',show?'visible':'hidden');
+};
+for(let i=0;i<43;i++){
+ const line=document.createElementNS('http://www.w3.org/2000/svg','path');
+ line.setAttribute('d','M-20 '+(316+i*7)+' C280 '+(310-i*5)+' 238 '+(790+i*2)+' 680 '+(580+i*4)+' S1210 '+(116+i*13)+' 1480 '+(290+i*4));
+ line.setAttribute('opacity',.36-i*.005);
+ document.getElementById('waves').appendChild(line);
+}
+</script>
+{{end}}
+<script>window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});</script>
+</body></html>

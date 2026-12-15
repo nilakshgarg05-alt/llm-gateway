@@ -1,7 +1,7 @@
 # Render builds from the infra/ directory. No gateway source or .env is copied.
 FROM golang:1.26-alpine AS build
-COPY hosted/relay.go /src/relay.go
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /relay /src/relay.go
+COPY hosted/*.go hosted/*.html /src/
+RUN cd /src && CGO_ENABLED=0 go test *.go && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /relay relay.go session.go
 COPY grafana/dashboards/ /dashboards/
 COPY hosted/links.inc /src/links.inc
 RUN for file in /dashboards/*.json; do sed -i '1r /src/links.inc' "$file"; done

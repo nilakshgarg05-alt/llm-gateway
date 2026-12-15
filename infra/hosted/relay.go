@@ -12,7 +12,6 @@ import (
     "net/http/httputil"
     "net/url"
     "os"
-    "strings"
     "sync"
     "time"
 )
@@ -43,6 +42,10 @@ func proxy(port string) http.Handler {
         p.Out.Host = p.In.Host
         p.Out.Header.Del("Authorization")
         p.Out.Header.Del("X-Webauth-User")
+        p.Out.Header.Del("Cookie")
+        if port == "3000" {
+            p.Out.Header.Set("X-Webauth-User", "gateway-viewer")
+        }
         p.Out.Header.Set("X-Forwarded-Proto", "https")
     }}
 }
@@ -109,6 +112,7 @@ func main() {
     ui.Handle("/alerts/", proxy("9093"))
     ui.Handle("/jaeger/", proxy("16686"))
     ui.Handle("/", proxy("3000"))
+    browser := browserHandler(ui)
     traces := proxy("4318")
     handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         w.Header().Set("Cache-Control", "private, no-store")
@@ -130,20 +134,7 @@ func main() {
             }
             return
         }
-        name, pass, ok := r.BasicAuth()
-        if !ok || !equal(name, keys.Username) || !equal(pass, keys.Password) {
-            w.Header().Set("WWW-Authenticate", `Basic realm="LLM Gateway monitoring"`)
-            http.Error(w, "sign in required", 401)
-            return
-        }
-        if r.Method != "GET" && r.Method != "HEAD" {
-            if origin := r.Header.Get("Origin"); origin != "" && origin != "https://"+r.Host &&
-                !(strings.HasPrefix(r.Host, "localhost:") && origin == "http://"+r.Host) {
-                http.Error(w, "invalid origin", 403)
-                return
-            }
-        }
-        ui.ServeHTTP(w,r)
+        browser.ServeHTTP(w,r)
     })
     server := &http.Server{Addr: ":"+os.Getenv("PORT"), Handler: handler,
         ReadHeaderTimeout: 10*time.Second, ReadTimeout: 30*time.Second, IdleTimeout: 60*time.Second}
